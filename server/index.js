@@ -11,7 +11,7 @@ const { clerkMiddleware, getAuth, verifyToken } = require('@clerk/express');
 const questionsStore = require('./questions-store');
 const aiGenerator = require('./ai-quiz-generator');
 const imageImporter = require('./image-importer');
-const { evaluateShortAnswer } = require('./short-answer-matcher');
+const { evaluateShortAnswer, buildShortAnswerOracleHint } = require('./short-answer-matcher');
 
 aiGenerator.initEnv();
 
@@ -1554,14 +1554,7 @@ io.on('connection', (socket) => {
           const eliminate = wrong.slice(0, Math.min(2, wrong.length));
           io.to(actor.id).emit('powerEffect', { type: 'hint', qType: 'classic', eliminate });
         } else if (qType === 'short_answer') {
-          const ans = String(q.correctAnswerText || '').trim();
-          const maskedWords = ans.split(/\s+/).map(word => {
-            if (word.length <= 2) return word.split('').map(() => '_').join(' ');
-            const firstChar = word[0];
-            const rest = Array(word.length - 1).fill('_').join(' ');
-            return `${firstChar} ${rest}`;
-          });
-          const masked = maskedWords.join('   ');
+          const masked = buildShortAnswerOracleHint(q.correctAnswerText);
           io.to(actor.id).emit('powerEffect', { type: 'hint', qType: 'short_answer', masked });
         } else if (qType === 'slider') {
           const min = Number(q.min) || 0;

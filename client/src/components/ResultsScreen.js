@@ -53,13 +53,14 @@ function AnimatedScore({ value }) {
   return <span>{display}</span>;
 }
 
-function ResultsScreen({ socket, gameState, pin, setScreen }) {
+function ResultsScreen({ socket, gameState, room, playerId, pin, setScreen }) {
   useEffect(() => {
     playPodium();
   }, []);
 
   if (!gameState) return null;
   const { podium, all } = gameState;
+  const isHost = Boolean(room?.host?.id && playerId && room.host.id === playerId);
 
   const playAgain = () => {
     socket.emit('playAgain');
@@ -118,7 +119,7 @@ function ResultsScreen({ socket, gameState, pin, setScreen }) {
         </div>
 
         <h3 style={{ marginBottom: 16 }}>Final Standings</h3>
-        <table className="leaderboard-table" style={{ marginBottom: 24 }}>
+        <table className="leaderboard-table" style={{ marginBottom: isHost ? 24 : 0 }}>
           <thead>
             <tr>
               <th>#</th>
@@ -142,15 +143,17 @@ function ResultsScreen({ socket, gameState, pin, setScreen }) {
           </tbody>
         </table>
 
-        <motion.button
-          className="btn btn-success"
-          onClick={playAgain}
-          style={{ width: '100%', fontSize: '1.2rem' }}
-          whileHover={{ scale: 1.03 }}
-          whileTap={{ scale: 0.97 }}
-        >
-          🔄 Play Again
-        </motion.button>
+        {isHost && (
+          <motion.button
+            className="btn btn-success"
+            onClick={playAgain}
+            style={{ width: '100%', fontSize: '1.2rem' }}
+            whileHover={{ scale: 1.03 }}
+            whileTap={{ scale: 0.97 }}
+          >
+            🔄 Play Again
+          </motion.button>
+        )}
       </motion.div>
     </div>
   );

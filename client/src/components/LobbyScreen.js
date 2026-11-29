@@ -2161,19 +2161,14 @@ function LobbyScreen({ socket, room, pin, playerId, setScreen }) {
                               onChange={(e) => setNewQuestion({ ...newQuestion, correctAnswerText: e.target.value })}
                               style={{ width: '100%', marginBottom: 10 }}
                             />
-                            <label style={{ display: 'block', marginBottom: 6, fontWeight: 700, fontSize: '0.86rem', color: 'var(--indigo)' }}>
-                              Also Accept <span style={{ fontWeight: 600, color: 'var(--muted)' }}>(Optional aliases, comma-separated)</span>
-                            </label>
+                            <label style={{ display: 'block', marginBottom: 6, fontWeight: 800 }}>Also Accept</label>
                             <input
                               className="input"
                               placeholder="e.g. City of Light, Ville Lumiere"
                               value={acceptedAnswersInput}
                               onChange={(e) => setAcceptedAnswersInput(e.target.value)}
-                              style={{ width: '100%', marginBottom: 6 }}
+                              style={{ width: '100%', marginBottom: 12 }}
                             />
-                            <div style={{ fontSize: '0.78rem', color: 'var(--muted)', fontWeight: 600, marginBottom: 12 }}>
-                              ✨ Small typos, ignored &quot;the/a&quot;, and missing-word partial credit apply automatically!
-                            </div>
                           </motion.div>
                         )}
 

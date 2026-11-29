@@ -238,6 +238,54 @@ function evaluateShortAnswer(playerRaw, targetRaw, acceptedAnswers = []) {
   return best;
 }
 
+/**
+ * Builds a balanced masked Oracle hint for short-answer questions.
+ * - 1 char: `_ (digit)` | `_ (letter)` | `_ (symbol)`
+ * - 2-4 chars: first char + underscores
+ * - 5-8 chars: first 2 chars + underscores
+ * - 9-12 chars: first 2 chars + underscores + last char
+ * - 13+ chars: first 3 chars + underscores + last char
+ */
+function buildShortAnswerOracleHint(rawAnswer) {
+  const ans = String(rawAnswer || '').trim();
+  if (!ans) return '';
+
+  const maskWord = (word) => {
+    const chars = Array.from(word);
+    const len = chars.length;
+
+    if (len === 1) {
+      const ch = chars[0];
+      if (/\d/.test(ch)) return '_ (digit)';
+      if (/\p{L}/u.test(ch)) return '_ (letter)';
+      return '_ (symbol)';
+    }
+
+    let prefixCount = 1;
+    let suffixCount = 0;
+    if (len >= 13) {
+      prefixCount = 3;
+      suffixCount = 1;
+    } else if (len >= 9) {
+      prefixCount = 2;
+      suffixCount = 1;
+    } else if (len >= 5) {
+      prefixCount = 2;
+    }
+
+    const maskCount = len - prefixCount - suffixCount;
+    const parts = [
+      ...chars.slice(0, prefixCount),
+      ...Array(maskCount).fill('_'),
+      ...(suffixCount > 0 ? chars.slice(len - suffixCount) : [])
+    ];
+    return parts.join(' ');
+  };
+
+  return ans.split(/\s+/).map(maskWord).join('   ');
+}
+
 module.exports = {
-  evaluateShortAnswer
+  evaluateShortAnswer,
+  buildShortAnswerOracleHint
 };

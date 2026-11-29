@@ -389,7 +389,7 @@ function App() {
       case 'leaderboard':
         return <LeaderboardScreen socket={socket} gameState={gameState} room={room} pin={pin} playerId={playerId} />;
       case 'results':
-        return <ResultsScreen socket={socket} gameState={gameState} pin={pin} setScreen={setScreen} />;
+        return <ResultsScreen socket={socket} gameState={gameState} room={room} playerId={playerId} pin={pin} setScreen={setScreen} />;
       default:
         return <HomeScreen socket={socket} setScreen={setScreen} setPin={setPin} setPlayerId={setPlayerId} setRoom={setRoom} />;
     }

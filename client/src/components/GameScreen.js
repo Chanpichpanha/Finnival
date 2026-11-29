@@ -1074,7 +1074,7 @@ function GameScreen({ socket, gameState, room, playerId, answerCount }) {
                   letterSpacing: 3, 
                   fontWeight: 'bold' 
                 }}>
-                  🔮 Oracle Hint: <span style={{ color: '#FFAF50' }}>{maskedHint}</span>
+                  🔮 Oracle Hint: <span style={{ color: '#FFAF50', whiteSpace: 'pre-wrap' }}>{maskedHint}</span>
                 </div>
               )}
               {isScrambled && !isReveal && (
