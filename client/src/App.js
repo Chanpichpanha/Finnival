@@ -7,8 +7,25 @@ import GameScreen from './components/GameScreen';
 import LeaderboardScreen from './components/LeaderboardScreen';
 import ResultsScreen from './components/ResultsScreen';
 import Toast from './components/Toast';
+import { Volume2, VolumeX } from 'lucide-react';
+import HomeNavbar from './components/home/HomeNavbar';
+import LandingView from './components/home/LandingView';
+import JoinGameView from './components/home/JoinGameView';
+import HostGameView from './components/home/HostGameView';
+import InfoPageView from './components/home/InfoPageView';
+import { DEFAULT_AVATAR_ID } from './utils/avatars';
 import { preloadImages } from './utils/imageUrl';
-import { isMuted, toggleMute } from './utils/sound';
+import {
+  isMuted,
+  toggleMute,
+  playUiClick,
+  playToggle,
+  playGameStart,
+  playJoin,
+  playWrong,
+  startHomeMusic,
+  stopHomeMusic
+} from './utils/sound';
 import { useAppAuth, AppUserButton } from './auth/AuthContext';
 import './App.css';
 
@@ -379,7 +396,19 @@ function App() {
   const renderScreen = () => {
     switch (screen) {
       case 'home':
-        return <HomeScreen socket={socket} setScreen={setScreen} setPin={setPin} setPlayerId={setPlayerId} setRoom={setRoom} />;
+        return (
+          <HomeExperience
+            socket={socket}
+            setScreen={setScreen}
+            setPin={setPin}
+            setPlayerId={setPlayerId}
+            setRoom={setRoom}
+            muted={muted}
+            onToggleMute={() => setLocalMuted(toggleMute())}
+            onSignOut={handleSignOut}
+            signingOut={signingOut}
+          />
+        );
       case 'lobby':
         return <LobbyScreen socket={socket} room={room} pin={pin} playerId={playerId} setScreen={setScreen} />;
       case 'powerSelect':
@@ -391,7 +420,19 @@ function App() {
       case 'results':
         return <ResultsScreen socket={socket} gameState={gameState} room={room} playerId={playerId} pin={pin} setScreen={setScreen} />;
       default:
-        return <HomeScreen socket={socket} setScreen={setScreen} setPin={setPin} setPlayerId={setPlayerId} setRoom={setRoom} />;
+        return (
+          <HomeExperience
+            socket={socket}
+            setScreen={setScreen}
+            setPin={setPin}
+            setPlayerId={setPlayerId}
+            setRoom={setRoom}
+            muted={muted}
+            onToggleMute={() => setLocalMuted(toggleMute())}
+            onSignOut={handleSignOut}
+            signingOut={signingOut}
+          />
+        );
     }
   };
 
@@ -402,7 +443,7 @@ function App() {
         <div className="ambient-orb ambient-orb-2" />
         <div className="ambient-orb ambient-orb-3" />
       </div>
-      {authEnabled && (screen === 'home' || screen === 'lobby') && (
+      {authEnabled && screen === 'lobby' && (
         <motion.div
           initial={{ opacity: 0, y: -18, scale: 0.94 }}
           animate={{ opacity: 1, y: 0, scale: 1 }}
@@ -478,36 +519,44 @@ function App() {
           )}
         </motion.div>
       )}
-      <motion.button
-        type="button"
-        onClick={() => setLocalMuted(toggleMute())}
-        className="btn btn-secondary"
-        initial={{ opacity: 0, y: -18, scale: 0.94 }}
-        animate={{ opacity: 1, y: 0, scale: 1 }}
-        transition={{ type: 'spring', stiffness: 360, damping: 26, delay: 0.04 }}
-        whileHover={{ scale: 1.06 }}
-        whileTap={{ scale: 0.94 }}
-        style={{
-          position: 'fixed',
-          top: 14,
-          right: 14,
-          zIndex: 9999,
-          padding: '6px 12px',
-          borderRadius: '999px',
-          fontSize: '0.9rem',
-          boxShadow: '0 4px 12px rgba(0,0,0,0.25)',
-          display: 'flex',
-          alignItems: 'center',
-          gap: 6,
-          background: 'rgba(30, 24, 53, 0.85)',
-          backdropFilter: 'blur(8px)',
-          border: '1px solid rgba(255, 255, 255, 0.2)',
-          cursor: 'pointer'
-        }}
-        title={muted ? 'Unmute Sound' : 'Mute Sound'}
-      >
-        <span>{muted ? '🔇 Muted' : '🔊 Sound'}</span>
-      </motion.button>
+      {screen !== 'home' && (
+        <motion.button
+          type="button"
+          onClick={() => {
+            const next = toggleMute();
+            setLocalMuted(next);
+            if (!next) playToggle();
+          }}
+          className="btn btn-secondary"
+          initial={{ opacity: 0, y: -18, scale: 0.94 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          transition={{ type: 'spring', stiffness: 360, damping: 26, delay: 0.04 }}
+          whileHover={{ scale: 1.06 }}
+          whileTap={{ scale: 0.94 }}
+          style={{
+            position: 'fixed',
+            top: 14,
+            right: 14,
+            zIndex: 9999,
+            padding: '6px 12px',
+            borderRadius: '999px',
+            fontSize: '0.88rem',
+            boxShadow: '0 4px 12px rgba(0,0,0,0.25)',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 6,
+            background: 'rgba(30, 24, 53, 0.85)',
+            backdropFilter: 'blur(8px)',
+            border: '1px solid rgba(255, 255, 255, 0.2)',
+            cursor: 'pointer'
+          }}
+          title={muted ? 'Unmute Music' : 'Mute Music'}
+          aria-label={muted ? 'Unmute Music' : 'Mute Music'}
+        >
+          {muted ? <VolumeX size={16} strokeWidth={2.4} /> : <Volume2 size={16} strokeWidth={2.4} />}
+          <span>{muted ? 'Music Off' : 'Music'}</span>
+        </motion.button>
+      )}
       <AnimatePresence>
         {connectionLost && (
           <motion.div
@@ -541,21 +590,63 @@ function App() {
   );
 }
 
-function HomeScreen({ socket, setScreen, setPin, setPlayerId, setRoom }) {
-  const [mode, setMode] = useState(null);
+const MAX_RECENT_ROOM_NAMES = 4;
+
+function getRecentRoomsKey(userId) {
+  return `finnival_recent_rooms_${userId || 'guest'}`;
+}
+
+function loadRecentRoomNames(userId) {
+  try {
+    const raw = localStorage.getItem(getRecentRoomsKey(userId));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((s) => typeof s === 'string' && s.trim().length > 0)
+      .slice(0, MAX_RECENT_ROOM_NAMES);
+  } catch (_) {
+    return [];
+  }
+}
+
+function saveRecentRoomName(userId, roomName) {
+  const trimmed = String(roomName || '').trim();
+  if (!trimmed) return [];
+  const existing = loadRecentRoomNames(userId);
+  const next = [
+    trimmed,
+    ...existing.filter((item) => item.toLowerCase() !== trimmed.toLowerCase())
+  ].slice(0, MAX_RECENT_ROOM_NAMES);
+  try {
+    localStorage.setItem(getRecentRoomsKey(userId), JSON.stringify(next));
+  } catch (_) {
+    // Ignore storage quota errors
+  }
+  return next;
+}
+
+function HomeExperience({ socket, setScreen, setPin, setPlayerId, setRoom, muted, onToggleMute, onSignOut, signingOut }) {
+  const [view, setView] = useState('landing'); // 'landing' | 'join' | 'host' | 'how-to-play' | 'privacy' | 'terms'
   const [name, setName] = useState('');
   const [gameName, setGameName] = useState('');
   const [joinPin, setJoinPin] = useState('');
   const [hostError, setHostError] = useState(null);
   const [joinError, setJoinError] = useState(null);
   const [creatingRoom, setCreatingRoom] = useState(false);
-  const avatars = ['🦊', '🐼', '🦁', '🐯', '🐨', '🐸', '🦄', '🐙'];
-  const [avatar, setAvatar] = useState(avatars[0]);
+  const [avatar, setAvatar] = useState(DEFAULT_AVATAR_ID);
+  const [recentRoomNames, setRecentRoomNames] = useState([]);
   const { authEnabled, isLoaded, isSignedIn, hasAuthCookie, userId, getToken, openSignIn, openSignUp } = useAppAuth();
+
+  useEffect(() => {
+    startHomeMusic();
+    return () => stopHomeMusic();
+  }, []);
 
   useEffect(() => {
     setHostError(null);
     setCreatingRoom(false);
+    setRecentRoomNames(loadRecentRoomNames(userId));
   }, [isSignedIn, userId]);
 
   useEffect(() => {
@@ -564,15 +655,41 @@ function HomeScreen({ socket, setScreen, setPin, setPlayerId, setRoom }) {
       const pinParam = params.get('pin');
       if (pinParam && /^\d{6}$/.test(pinParam.trim())) {
         setJoinPin(pinParam.trim());
-        setMode('join');
+        setView('join');
         const cleanUrl = window.location.pathname + window.location.hash;
         window.history.replaceState({}, document.title, cleanUrl);
       }
     } catch (e) {}
   }, []);
 
+  const navigate = (nextView) => {
+    setHostError(null);
+    setJoinError(null);
+    setView(nextView);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const scrollToSection = (sectionId) => {
+    const doScroll = () => {
+      const el = document.getElementById(sectionId);
+      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    };
+    if (view !== 'landing') {
+      setView('landing');
+      setTimeout(doScroll, 120);
+    } else {
+      doScroll();
+    }
+  };
+
+  const handleSelectMascotJoin = (avatarId) => {
+    setAvatar(avatarId);
+    navigate('join');
+  };
+
   const handleCreate = async () => {
     if (!gameName.trim() || creatingRoom) return;
+    playUiClick();
     setHostError(null);
     setCreatingRoom(true);
     try {
@@ -580,6 +697,8 @@ function HomeScreen({ socket, setScreen, setPin, setPlayerId, setRoom }) {
       socket.emit('createRoom', { gameName, authToken }, (res) => {
         setCreatingRoom(false);
         if (res?.ok) {
+          playGameStart();
+          setRecentRoomNames(saveRecentRoomName(userId, gameName));
           sessionStorage.setItem('finnival-pin', res.pin);
           if (res.sessionToken) sessionStorage.setItem('finnival-sessionToken', res.sessionToken);
           sessionStorage.setItem('finnival-playerId', socket.id);
@@ -588,25 +707,28 @@ function HomeScreen({ socket, setScreen, setPin, setPlayerId, setRoom }) {
           setPin(res.pin);
           if (typeof setRoom === 'function' && res.snapshot) setRoom(res.snapshot);
           setScreen('lobby');
+        } else if (res?.authRequired && !authEnabled) {
+          playWrong();
+          setHostError('Server requires Clerk login. Configure REACT_APP_CLERK_PUBLISHABLE_KEY in client/.env.');
         } else {
-          if (res?.authRequired && !authEnabled) {
-            setHostError('Server requires Clerk login. Configure REACT_APP_CLERK_PUBLISHABLE_KEY in client/.env.');
-          } else {
-            setHostError(res?.message || 'Could not create room right now.');
-          }
+          playWrong();
+          setHostError(res?.message || 'Could not create room right now.');
         }
       });
     } catch (e) {
       setCreatingRoom(false);
+      playWrong();
       setHostError('Could not create room right now.');
     }
   };
 
   const handleJoin = () => {
-    if (!name.trim() || !joinPin.trim()) return;
+    if (!name.trim() || joinPin.length !== 6) return;
+    playUiClick();
     setJoinError(null);
     socket.emit('joinRoom', { pin: joinPin, playerName: name, avatar }, (res) => {
-      if (res.ok) {
+      if (res?.ok) {
+        playJoin();
         sessionStorage.setItem('finnival-pin', res.pin);
         if (res.sessionToken) sessionStorage.setItem('finnival-sessionToken', res.sessionToken);
         sessionStorage.setItem('finnival-playerId', socket.id);
@@ -616,249 +738,99 @@ function HomeScreen({ socket, setScreen, setPin, setPlayerId, setRoom }) {
         if (typeof setRoom === 'function' && res.snapshot) setRoom(res.snapshot);
         setScreen('lobby');
       } else {
+        playWrong();
         setJoinError(res?.message || 'Could not join that lobby.');
       }
     });
   };
 
   const userLikelySignedIn = isSignedIn || (!isLoaded && hasAuthCookie);
-  const needsHostLogin = mode === 'host' && authEnabled && !userLikelySignedIn;
+  const needsHostLogin = authEnabled && !userLikelySignedIn;
 
   return (
-    <div className="screen-center">
+    <div className="fn-shell">
+      <HomeNavbar
+        view={view}
+        onNavigate={navigate}
+        onScrollToSection={scrollToSection}
+        muted={muted}
+        onToggleMute={onToggleMute}
+        onSignOut={onSignOut}
+        signingOut={signingOut}
+      />
+
       <AnimatePresence mode="wait">
-        {!mode ? (
+        {view === 'landing' && (
           <motion.div
-            key="home-menu"
-            className="card"
-            style={{ textAlign: 'center', maxWidth: 500, width: '100%' }}
-            initial={{ opacity: 0, scale: 0.9, y: 26 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.9, x: -36 }}
-            transition={{ type: 'spring', stiffness: 330, damping: 24 }}
+            key="view-landing"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.2 }}
           >
-            <motion.div
-              initial={{ scale: 0.65, opacity: 0, y: -12 }}
-              animate={{ scale: 1, opacity: 1, y: 0 }}
-              transition={{ type: 'spring', stiffness: 380, damping: 18, delay: 0.05 }}
-            >
-              <motion.h1
-                animate={{ y: [0, -5, 0] }}
-                transition={{ duration: 3.4, repeat: Infinity, ease: 'easeInOut' }}
-                style={{
-                  fontSize: '3.4rem',
-                  marginBottom: 8,
-                  letterSpacing: 2,
-                  color: 'var(--amber)',
-                  textShadow: '-2px -2px 0 var(--indigo-deep), 2px -2px 0 var(--indigo-deep), -2px 2px 0 var(--indigo-deep), 2px 2px 0 var(--indigo-deep), 0 -2px 0 var(--indigo-deep), 0 2px 0 var(--indigo-deep), -2px 0 0 var(--indigo-deep), 2px 0 0 var(--indigo-deep), 0 4px 0 var(--indigo-deep)'
-                }}
-              >
-                FINNIVAL
-              </motion.h1>
-            </motion.div>
-            <motion.p
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ delay: 0.14, duration: 0.28 }}
-              style={{ fontSize: '1.2rem', marginBottom: 32, color: 'var(--plum)', fontWeight: 700, textShadow: '-1px -1px 0 var(--indigo-deep), 1px -1px 0 var(--indigo-deep), -1px 1px 0 var(--indigo-deep), 1px 1px 0 var(--indigo-deep), 0 -1px 0 var(--indigo-deep), 0 1px 0 var(--indigo-deep), -1px 0 0 var(--indigo-deep), 1px 0 0 var(--indigo-deep)' }}
-            >
-              The ultimate quiz battle with powers!
-            </motion.p>
-            <motion.button
-              className="btn btn-primary"
-              onClick={() => setMode('host')}
-              style={{ width: '100%', marginBottom: 16, fontSize: '1.2rem' }}
-              initial={{ opacity: 0, y: 14 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ delay: 0.2, type: 'spring', stiffness: 360, damping: 22 }}
-              whileHover={{ scale: 1.03, y: -3 }}
-              whileTap={{ scale: 0.96, y: 2 }}
-            >
-              🎮 Host a Game
-            </motion.button>
-            <motion.button
-              className="btn btn-secondary"
-              onClick={() => { setJoinError(null); setMode('join'); }}
-              style={{ width: '100%', fontSize: '1.2rem' }}
-              initial={{ opacity: 0, y: 14 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ delay: 0.27, type: 'spring', stiffness: 360, damping: 22 }}
-              whileHover={{ scale: 1.03, y: -3 }}
-              whileTap={{ scale: 0.96, y: 2 }}
-            >
-              👥 Join a Game
-            </motion.button>
+            <LandingView
+              onNavigate={navigate}
+              onSelectMascotJoin={handleSelectMascotJoin}
+              onScrollToSection={scrollToSection}
+            />
           </motion.div>
-        ) : (
+        )}
+
+        {view === 'join' && (
           <motion.div
-            key={`home-${mode}`}
-            className="card"
-            style={{ textAlign: 'center', maxWidth: 420, width: '100%' }}
-            initial={{ opacity: 0, scale: 0.9, x: 44 }}
-            animate={{ opacity: 1, scale: 1, x: 0 }}
-            exit={{ opacity: 0, scale: 0.9, x: 44 }}
-            transition={{ type: 'spring', stiffness: 340, damping: 25 }}
+            key="view-join"
+            initial={{ opacity: 0, y: 14 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -10 }}
+            transition={{ duration: 0.22 }}
           >
-            <motion.h2
-              initial={{ opacity: 0, y: -10 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ delay: 0.06, duration: 0.22 }}
-              style={{ marginBottom: 24 }}
-            >
-              {mode === 'host' ? '🎮 Host a Game' : '👥 Join a Game'}
-            </motion.h2>
+            <JoinGameView
+              joinPin={joinPin}
+              setJoinPin={setJoinPin}
+              name={name}
+              setName={setName}
+              avatar={avatar}
+              setAvatar={setAvatar}
+              joinError={joinError}
+              setJoinError={setJoinError}
+              onJoin={handleJoin}
+              onBack={() => navigate('landing')}
+            />
+          </motion.div>
+        )}
 
-            {mode === 'host' ? (
-              needsHostLogin ? (
-                <div style={{ marginBottom: 24 }}>
-                  <p style={{ color: 'var(--muted)', fontWeight: 600, marginBottom: 18, lineHeight: 1.5 }}>
-                    Sign in or create a free account to host games and save quizzes to your library.
-                  </p>
-                  <div style={{ display: 'flex', gap: 10, justifyContent: 'center' }}>
-                    <motion.button type="button" className="btn btn-primary" onClick={openSignIn} style={{ flex: 1 }} whileHover={{ scale: 1.03 }} whileTap={{ scale: 0.96 }}>
-                      Sign In
-                    </motion.button>
-                    <motion.button type="button" className="btn btn-success" onClick={openSignUp} style={{ flex: 1 }} whileHover={{ scale: 1.03 }} whileTap={{ scale: 0.96 }}>
-                      Sign Up
-                    </motion.button>
-                  </div>
-                </div>
-              ) : (
-                <motion.div
-                  initial={{ opacity: 0, y: 12 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ delay: 0.1, type: 'spring', stiffness: 320, damping: 24 }}
-                  style={{ marginBottom: 24 }}
-                >
-                  <label style={{ display: 'block', marginBottom: 8, fontWeight: 700 }}>Game name:</label>
-                  <input
-                    className="input"
-                    type="text"
-                    placeholder="Enter a name for your game"
-                    value={gameName}
-                    onChange={(e) => setGameName(e.target.value)}
-                    onKeyDown={(e) => { if (e.key === 'Enter' && gameName.trim() && !creatingRoom) handleCreate(); }}
-                    maxLength={40}
-                    autoFocus
-                    style={{ width: '100%' }}
-                  />
-                  <AnimatePresence>
-                    {hostError && (
-                      <motion.div
-                        initial={{ opacity: 0, x: -8 }}
-                        animate={{ opacity: 1, x: [0, -6, 6, -4, 4, 0] }}
-                        exit={{ opacity: 0, height: 0 }}
-                        transition={{ duration: 0.35 }}
-                        style={{ marginTop: 10, padding: '8px 10px', borderRadius: 8, background: 'rgba(232,69,69,0.12)', color: 'var(--coral)', fontWeight: 700, fontSize: '0.85rem' }}
-                      >
-                        {hostError}
-                      </motion.div>
-                    )}
-                  </AnimatePresence>
-                </motion.div>
-              )
-            ) : (
-              <>
-                <div style={{ marginBottom: 24 }}>
-                  <label style={{ display: 'block', marginBottom: 8, fontWeight: 700 }}>Choose your avatar:</label>
-                  <div style={{ display: 'flex', gap: 8, justifyContent: 'center', flexWrap: 'wrap' }}>
-                    {avatars.map((a, idx) => (
-                      <motion.button
-                        key={a}
-                        type="button"
-                        onClick={() => setAvatar(a)}
-                        initial={{ opacity: 0, scale: 0.6 }}
-                        animate={{
-                          opacity: 1,
-                          scale: avatar === a ? 1.12 : 1,
-                          rotate: avatar === a ? [0, -8, 6, 0] : 0
-                        }}
-                        transition={{ delay: idx * 0.025, type: 'spring', stiffness: 400, damping: 20 }}
-                        whileHover={{ scale: 1.16, y: -3 }}
-                        whileTap={{ scale: 0.9 }}
-                        style={{
-                          fontSize: '2rem',
-                          padding: '8px 12px',
-                          border: avatar === a ? '3px solid var(--orange)' : '3px solid var(--plum-tint)',
-                          borderRadius: 'var(--radius-sm)',
-                          background: avatar === a ? 'var(--amber-tint)' : 'white',
-                          boxShadow: avatar === a ? '0 4px 0 var(--orange-dark)' : 'none',
-                          cursor: 'pointer'
-                        }}
-                      >
-                        {a}
-                      </motion.button>
-                    ))}
-                  </div>
-                </div>
+        {view === 'host' && (
+          <motion.div
+            key="view-host"
+            initial={{ opacity: 0, y: 14 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -10 }}
+            transition={{ duration: 0.22 }}
+          >
+            <HostGameView
+              gameName={gameName}
+              setGameName={setGameName}
+              creatingRoom={creatingRoom}
+              hostError={hostError}
+              needsHostLogin={needsHostLogin}
+              recentRoomNames={recentRoomNames}
+              onCreate={handleCreate}
+              onBack={() => navigate('landing')}
+              openSignIn={openSignIn}
+              openSignUp={openSignUp}
+            />
+          </motion.div>
+        )}
 
-                <div style={{ marginBottom: 24 }}>
-                  <label style={{ display: 'block', marginBottom: 8, fontWeight: 700 }}>Your name:</label>
-                  <input
-                    className="input"
-                    type="text"
-                    placeholder="Enter your name"
-                    value={name}
-                    onChange={(e) => { setJoinError(null); setName(e.target.value); }}
-                    maxLength={16}
-                    style={{ width: '100%' }}
-                  />
-                </div>
-              </>
-            )}
-
-            {mode === 'join' && (
-              <div style={{ marginBottom: 24 }}>
-                <label style={{ display: 'block', marginBottom: 8, fontWeight: 700 }}>Game PIN:</label>
-                <input
-                  className="input"
-                  type="text"
-                  placeholder="6-digit code"
-                  value={joinPin}
-                  onChange={(e) => { setJoinError(null); setJoinPin(e.target.value); }}
-                  onKeyDown={(e) => { if (e.key === 'Enter' && name.trim() && joinPin.trim()) handleJoin(); }}
-                  maxLength={6}
-                  style={{ width: '100%', textAlign: 'center', fontSize: '1.5rem', letterSpacing: 8, fontFamily: "'Fredoka One', cursive", color: 'var(--indigo)', background: 'var(--amber-tint)' }}
-                />
-                <AnimatePresence>
-                  {joinError && (
-                    <motion.div
-                      initial={{ opacity: 0, x: -8 }}
-                      animate={{ opacity: 1, x: [0, -6, 6, -4, 4, 0] }}
-                      exit={{ opacity: 0, height: 0 }}
-                      transition={{ duration: 0.35 }}
-                      style={{ marginTop: 10, padding: '8px 10px', borderRadius: 8, background: 'rgba(232,69,69,0.12)', color: 'var(--coral)', fontWeight: 700, fontSize: '0.85rem' }}
-                    >
-                      {joinError}
-                    </motion.div>
-                  )}
-                </AnimatePresence>
-              </div>
-            )}
-
-            <div style={{ display: 'flex', gap: 12 }}>
-              <motion.button
-                className="btn btn-secondary"
-                onClick={() => { setHostError(null); setJoinError(null); setMode(null); }}
-                style={{ flex: 1 }}
-                whileHover={{ scale: 1.03 }}
-                whileTap={{ scale: 0.96 }}
-              >
-                Back
-              </motion.button>
-              {!needsHostLogin && (
-                <motion.button
-                  className={mode === 'host' ? 'btn btn-primary' : 'btn btn-success'}
-                  onClick={mode === 'host' ? handleCreate : handleJoin}
-                  style={{ flex: 1 }}
-                  disabled={mode === 'host' ? (!gameName.trim() || creatingRoom) : !name.trim()}
-                  whileHover={{ scale: 1.03 }}
-                  whileTap={{ scale: 0.96 }}
-                >
-                  {mode === 'host' ? (creatingRoom ? 'Creating...' : 'Create Room') : 'Join'}
-                </motion.button>
-              )}
-            </div>
+        {(view === 'how-to-play' || view === 'privacy' || view === 'terms') && (
+          <motion.div
+            key={`view-${view}`}
+            initial={{ opacity: 0, y: 14 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -10 }}
+            transition={{ duration: 0.22 }}
+          >
+            <InfoPageView page={view} onBack={() => navigate('landing')} />
           </motion.div>
         )}
       </AnimatePresence>

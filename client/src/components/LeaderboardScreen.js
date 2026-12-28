@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
+import PlayerAvatar from './PlayerAvatar';
+import { playLeaderboard, playGameStart } from '../utils/sound';
 
 function AnimatedScore({ value }) {
   const [display, setDisplay] = useState(value);
@@ -36,6 +38,10 @@ const AUTO_ADVANCE_SECONDS = 5;
 function LeaderboardScreen({ socket, gameState, room, pin, playerId }) {
   const isHost = room?.host?.id === playerId;
   const [countdown, setCountdown] = useState(AUTO_ADVANCE_SECONDS);
+
+  useEffect(() => {
+    playLeaderboard();
+  }, [gameState?.index]);
 
   useEffect(() => {
     if (!isHost) return;
@@ -127,8 +133,10 @@ function LeaderboardScreen({ socket, gameState, room, pin, playerId }) {
                   >
                     <td style={{ fontSize: '1.6rem', textAlign: 'center' }}>{rankDisplay}</td>
                     <td style={{ fontSize: isMe ? '1.2rem' : '1.1rem' }}>
-                      <span style={{ marginRight: 8 }}>{p.avatar}</span>
-                      {p.name} {isMe && <span style={{fontSize: '0.8rem', opacity: 0.5}}>(You)</span>}
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 10 }}>
+                        <PlayerAvatar avatar={p.avatar} name={p.name} size={32} borderWidth={2} />
+                        <span>{p.name} {isMe && <span style={{ fontSize: '0.8rem', opacity: 0.5 }}>(You)</span>}</span>
+                      </span>
                     </td>
                     <td style={{ textAlign: 'right' }}>
                       <div style={{
@@ -154,7 +162,10 @@ function LeaderboardScreen({ socket, gameState, room, pin, playerId }) {
         {isHost && (
           <motion.button
             className="btn btn-primary"
-            onClick={() => socket.emit('nextQuestion', { pin })}
+            onClick={() => {
+              playGameStart();
+              socket.emit('nextQuestion', { pin });
+            }}
             style={{ marginTop: 24, width: '100%' }}
             whileHover={{ scale: 1.03 }}
             whileTap={{ scale: 0.97 }}

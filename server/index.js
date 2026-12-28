@@ -10,6 +10,8 @@ const { v4: uuidv4 } = require('uuid');
 const { clerkMiddleware, getAuth, verifyToken } = require('@clerk/express');
 const questionsStore = require('./questions-store');
 const aiGenerator = require('./ai-quiz-generator');
+const referenceExtractor = require('./reference-extractor');
+const imageSearch = require('./image-search');
 const imageImporter = require('./image-importer');
 const { evaluateShortAnswer, buildShortAnswerOracleHint } = require('./short-answer-matcher');
 
@@ -197,6 +199,21 @@ const upload = multer({
   }
 });
 
+const aiRefUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: {
+    fileSize: referenceExtractor.MAX_REF_FILE_BYTES,
+    files: referenceExtractor.MAX_REF_FILES
+  },
+  fileFilter: (req, file, cb) => {
+    if (referenceExtractor.isSupportedReferenceFile(file)) {
+      cb(null, true);
+    } else {
+      cb(new Error('Unsupported file type. Use PDF, DOCX, PPTX, TXT, MD, CSV, JSON, JPG, PNG, WEBP, or GIF.'));
+    }
+  }
+});
+
 app.use(cors({ origin: corsOriginOption }));
 app.use(express.json());
 if (isClerkEnabled()) {
@@ -296,11 +313,11 @@ io.use(async (socket, next) => {
 const rooms = new Map();
 
 const POWERS = {
-  blind: { id: 'blind', name: 'Blackout', icon: '🌑', desc: 'Blind every other player for 10 seconds.' },
-  steal: { id: 'steal', name: 'Heist', icon: '🪝', desc: 'Steal 50% of one rival\'s round earnings if they answer correctly.' },
-  hint: { id: 'hint', name: 'Oracle', icon: '🔮', desc: 'Eliminate two wrong answers this round.' },
-  freeze: { id: 'freeze', name: 'Deep Freeze', icon: '❄️', desc: 'Freeze one rival out for 10 seconds.' },
-  scramble: { id: 'scramble', name: 'Scramble', icon: '🌀', desc: 'Shuffle answer colors for everyone else.' }
+  blind: { id: 'blind', name: 'Blackout', icon: '🌑', desc: 'Black out every rival’s screen for 10 seconds.' },
+  steal: { id: 'steal', name: 'Heist', icon: '🪝', desc: 'Target a rival to steal 50% of their round points if they answer right.' },
+  hint: { id: 'hint', name: 'Oracle', icon: '🔮', desc: 'Cut 2 wrong choices, reveal word clues, narrow slider range, or auto-link 1 match pair.' },
+  freeze: { id: 'freeze', name: 'Deep Freeze', icon: '❄️', desc: 'Freeze one rival from answering for 10 seconds.' },
+  scramble: { id: 'scramble', name: 'Scramble', icon: '🌀', desc: 'Disrupt rivals for 10s: shuffle choices, hide typing, hide slider numbers, or fog match cards.' }
 };
 
 const SHAPES = ['triangle', 'diamond', 'circle', 'square'];
@@ -595,7 +612,7 @@ io.on('connection', (socket) => {
       id: socket.id,
       sessionToken,
       name,
-      avatar: avatar || '🐼',
+      avatar: avatar || 'hanuman',
       score: 0,
       streak: 0,
       isHost: false,
@@ -612,7 +629,7 @@ io.on('connection', (socket) => {
 
     if (cb) cb({ ok: true, pin: room.pin, sessionToken, snapshot: roomSnapshot(room) });
     io.to(room.pin).emit('roomUpdate', roomSnapshot(room));
-    io.to(room.pin).emit('toast', { text: `${player.avatar} ${player.name} joined`, tone: 'join' });
+    io.to(room.pin).emit('toast', { text: `${player.name} joined the arena!`, tone: 'join' });
   });
 
   socket.on('rejoinRoom', async ({ pin, sessionToken, playerId, authToken }, cb) => {
@@ -1672,6 +1689,22 @@ app.get('/api/health', (req, res) => {
 app.get('/api/powers', (req, res) => res.json(POWERS));
 app.get('/api/shapes', (req, res) => res.json(SHAPES));
 
+app.get('/api/search-images', async (req, res) => {
+  if (isClerkEnabled() && !getRequestUserId(req)) {
+    return res.status(401).json({ error: 'Please sign in to search question images.' });
+  }
+  const q = String(req.query?.q || '').trim().slice(0, 80);
+  if (!q) {
+    return res.json({ images: [] });
+  }
+  try {
+    const images = await imageSearch.searchImagesForQuery(q, 9);
+    return res.json({ images });
+  } catch (err) {
+    return res.status(500).json({ error: 'Could not search images right now.' });
+  }
+});
+
 app.get('/api/ai-status', async (req, res) => {
   const status = await aiGenerator.getAiStatus();
   res.json(status);
@@ -1683,7 +1716,37 @@ app.post('/api/generate-quiz', async (req, res) => {
     return res.status(401).json({ error: 'Please sign in to generate AI questions.' });
   }
 
-  const { pin, sessionToken, topic, count, types, difficulty, timeLimit } = req.body || {};
+  if (req.is('multipart/form-data')) {
+    try {
+      await new Promise((resolve, reject) => {
+        aiRefUpload.array('references', referenceExtractor.MAX_REF_FILES)(req, res, (err) => {
+          if (err) reject(err);
+          else resolve();
+        });
+      });
+    } catch (uploadErr) {
+      let msg = uploadErr?.message || 'Could not read attached reference files.';
+      if (uploadErr?.code === 'LIMIT_FILE_SIZE') {
+        msg = `Each reference file must be ${Math.round(referenceExtractor.MAX_REF_FILE_BYTES / (1024 * 1024))}MB or smaller.`;
+      } else if (uploadErr?.code === 'LIMIT_FILE_COUNT') {
+        msg = `You can attach up to ${referenceExtractor.MAX_REF_FILES} reference files at once.`;
+      }
+      return res.status(400).json({ error: msg });
+    }
+  }
+
+  const body = req.body || {};
+  const { pin, sessionToken, topic, count, difficulty, timeLimit } = body;
+  let types = body.types;
+  if (typeof types === 'string') {
+    try {
+      types = JSON.parse(types);
+    } catch (e) {
+      types = undefined;
+    }
+  }
+  const includeImages = body.includeImages === true || body.includeImages === 'true';
+
   const room = rooms.get(String(pin || '').trim());
   if (!room || !sessionToken || room.hostSessionToken !== sessionToken) {
     return res.status(403).json({ error: 'Only an active lobby host can generate AI questions.' });
@@ -1707,15 +1770,37 @@ app.post('/api/generate-quiz', async (req, res) => {
 
   room.lastAiGenAt = now;
   try {
+    let refResult = {
+      extractedText: '',
+      inlineParts: [],
+      summary: { fileCount: 0, textDocCount: 0, visualCount: 0, names: [] }
+    };
+    if (Array.isArray(req.files) && req.files.length > 0) {
+      const preferVisualPdf = Boolean(String(process.env.GEMINI_API_KEY || '').trim());
+      refResult = await referenceExtractor.processReferenceFiles(req.files, { preferVisualPdf });
+    }
+
     const result = await aiGenerator.generateQuiz({
       topic,
       count,
       types,
       difficulty,
-      timeLimit
+      timeLimit,
+      referenceText: refResult.extractedText,
+      inlineParts: refResult.inlineParts,
+      includeImages
     });
-    console.log(`[AI Quiz Generator] Room ${room.pin}: generated ${result.questions.length} questions via ${result.providerUsed}`);
-    res.json({ ok: true, packName: result.packName, questions: result.questions });
+    console.log(
+      `[AI Quiz Generator] Room ${room.pin}: generated ${result.questions.length} questions via ${result.providerUsed}` +
+      ` (refs=${refResult.summary.fileCount}, images=${result.imagesAttached || 0})`
+    );
+    res.json({
+      ok: true,
+      packName: result.packName,
+      questions: result.questions,
+      imagesAttached: result.imagesAttached || 0,
+      referencesUsed: refResult.summary.fileCount
+    });
   } catch (err) {
     room.lastAiGenAt = 0;
     refundUserAiQuota(userId);

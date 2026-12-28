@@ -1,59 +1,524 @@
-// Zero-asset Web Audio API Arcade SFX engine for Finnival
+// Studio MP3 Audio Engine for Finnival
+// - Seamless zero-gap dual-deck crossfade looping via Web Audio AudioBuffer decoding
+// - ALL SFX play via Web Audio AudioContext (Ambient channel on iOS) so phone Silent Mode automatically mutes SFX!
+// - Single mute toggle controls BACKGROUND MUSIC ONLY; SFX always play unless phone is silenced.
+// - Real recorded studio Kalimba notes for PIN entry, distinct bubble-pop chimes for avatar selection.
+
+const AUDIO_BASE = '/audio';
+
+const MUSIC_TRACKS = {
+  home: { url: `${AUDIO_BASE}/home-bgm.mp3`, volume: 0.20 },
+  lobby: { url: `${AUDIO_BASE}/lobby-bgm.mp3`, volume: 0.24 },
+  battle: { url: `${AUDIO_BASE}/battle-bgm.mp3`, volume: 0.26 }
+};
+
+const SFX_FILES = {
+  click: `${AUDIO_BASE}/click.mp3`,
+  pop: `${AUDIO_BASE}/pop.mp3`,
+  back: `${AUDIO_BASE}/back.mp3`,
+  join: `${AUDIO_BASE}/join.mp3`,
+  submit: `${AUDIO_BASE}/submit.mp3`,
+  correct: `${AUDIO_BASE}/correct.mp3`,
+  wrong: `${AUDIO_BASE}/wrong.mp3`,
+  oracle: `${AUDIO_BASE}/oracle.mp3`,
+  heist: `${AUDIO_BASE}/heist.mp3`,
+  double: `${AUDIO_BASE}/double.mp3`,
+  leaderboard: `${AUDIO_BASE}/leaderboard.mp3`,
+  podium: `${AUDIO_BASE}/podium.mp3`,
+  chat: `${AUDIO_BASE}/chat.mp3`,
+  switch: `${AUDIO_BASE}/switch.mp3`,
+  select: `${AUDIO_BASE}/select.mp3`,
+  start: `${AUDIO_BASE}/start.mp3`,
+  cancel: `${AUDIO_BASE}/cancel.mp3`,
+  success: `${AUDIO_BASE}/success.mp3`,
+  pair: `${AUDIO_BASE}/pair.mp3`,
+  'kalimba-0': `${AUDIO_BASE}/kalimba-0.mp3`,
+  'kalimba-1': `${AUDIO_BASE}/kalimba-1.mp3`,
+  'kalimba-2': `${AUDIO_BASE}/kalimba-2.mp3`,
+  'kalimba-3': `${AUDIO_BASE}/kalimba-3.mp3`,
+  'kalimba-4': `${AUDIO_BASE}/kalimba-4.mp3`,
+  'kalimba-5': `${AUDIO_BASE}/kalimba-5.mp3`,
+  'kalimba-6': `${AUDIO_BASE}/kalimba-6.mp3`,
+  'kalimba-7': `${AUDIO_BASE}/kalimba-7.mp3`,
+  'kalimba-8': `${AUDIO_BASE}/kalimba-8.mp3`,
+  'kalimba-9': `${AUDIO_BASE}/kalimba-9.mp3`
+};
+
+const CORE_PRELOAD_SFX = ['click', 'select', 'pop', 'back'];
 
 let audioCtx = null;
-let lastEmojiSoundTime = 0;
-const EMOJI_AUDIO_THROTTLE_MS = 300;
+let musicMasterGain = null;
+let sfxMasterGain = null;
 
+const decodedMusicCache = {};
+const loadingMusicPromises = {};
+const decodedSfxCache = {};
+const loadingSfxPromises = {};
+const fallbackHtmlAudio = {};
+
+let homeMusicShouldPlay = false;
 let lobbyMusicShouldPlay = false;
-let lobbyMusicTimer = null;
-let lobbyStep = 0;
+let battleMusicShouldPlay = false;
+let battleUrgent = false;
 
-function getContext() {
+let activeTrackName = null;
+let activeSources = []; // [{ src, gain, trackName }]
+let loopTimeoutId = null;
+let musicSessionToken = 0;
+
+let lastEmojiSoundTime = 0;
+const EMOJI_AUDIO_THROTTLE_MS = 280;
+let lastSliderTickTime = 0;
+const SLIDER_TICK_THROTTLE_MS = 85;
+let coreSfxPreloaded = false;
+
+function ensureAudioContext() {
   if (typeof window === 'undefined') return null;
   if (!audioCtx) {
     const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-    if (AudioContextClass) {
+    if (!AudioContextClass) return null;
+    try {
       audioCtx = new AudioContextClass();
+      musicMasterGain = audioCtx.createGain();
+      musicMasterGain.gain.setValueAtTime(1.0, audioCtx.currentTime);
+      musicMasterGain.connect(audioCtx.destination);
+
+      sfxMasterGain = audioCtx.createGain();
+      sfxMasterGain.gain.setValueAtTime(1.0, audioCtx.currentTime);
+      sfxMasterGain.connect(audioCtx.destination);
+    } catch (_) {
+      return null;
     }
   }
-  if (audioCtx && audioCtx.state === 'suspended') {
+  if (audioCtx.state === 'suspended') {
     audioCtx.resume().catch(() => {});
   }
   return audioCtx;
 }
 
-// Ensure audio context resumes on first user interaction
+function preloadCoreSfx() {
+  if (coreSfxPreloaded) return;
+  coreSfxPreloaded = true;
+  CORE_PRELOAD_SFX.forEach((key) => {
+    loadSfxBuffer(key);
+  });
+}
+
+function detectLoopBounds(buffer) {
+  const sr = buffer.sampleRate;
+  const dur = buffer.duration;
+  const data = buffer.getChannelData(0);
+  const totalSamples = data.length;
+
+  // Trim leading silence (up to 1.5s)
+  let startSample = 0;
+  const maxStart = Math.min(totalSamples, Math.floor(sr * 1.5));
+  for (let i = 0; i < maxStart; i += 1) {
+    if (Math.abs(data[i]) > 0.006) {
+      startSample = Math.max(0, i - Math.floor(sr * 0.01));
+      break;
+    }
+  }
+
+  // Trim trailing silence / fade tail by scanning 50ms RMS windows backwards
+  const winSize = Math.max(256, Math.floor(sr * 0.05));
+  let endSample = totalSamples;
+  for (let end = totalSamples; end - winSize >= startSample; end -= winSize) {
+    let sumSq = 0;
+    const beg = end - winSize;
+    for (let i = beg; i < end; i += 1) {
+      const s = data[i];
+      sumSq += s * s;
+    }
+    const rms = Math.sqrt(sumSq / winSize);
+    if (rms > 0.03) {
+      endSample = Math.min(totalSamples, end + Math.floor(sr * 0.08));
+      break;
+    }
+  }
+
+  const trimStart = startSample / sr;
+  const trimEnd = endSample / sr;
+  if (trimEnd - trimStart <= 4) {
+    return { trimStart: 0, trimEnd: dur, loopDuration: dur };
+  }
+  return { trimStart, trimEnd, loopDuration: trimEnd - trimStart };
+}
+
+function loadMusicBuffer(trackName) {
+  if (decodedMusicCache[trackName]) {
+    return Promise.resolve(decodedMusicCache[trackName]);
+  }
+  if (loadingMusicPromises[trackName]) {
+    return loadingMusicPromises[trackName];
+  }
+  const ctx = ensureAudioContext();
+  const track = MUSIC_TRACKS[trackName];
+  if (!ctx || !track) return Promise.resolve(null);
+
+  const p = fetch(track.url)
+    .then((res) => {
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return res.arrayBuffer();
+    })
+    .then((ab) => ctx.decodeAudioData(ab))
+    .then((buffer) => {
+      const bounds = detectLoopBounds(buffer);
+      // Hard-cut battle loop to 0:00 -> 0:11 (trimming leading MP3 padding for tight downbeat)
+      if (trackName === 'battle') {
+        bounds.trimEnd = Math.min(11.5, buffer.duration);
+        bounds.loopDuration = Math.max(1, bounds.trimEnd - bounds.trimStart);
+      }
+      const entry = { buffer, ...bounds };
+      decodedMusicCache[trackName] = entry;
+      return entry;
+    })
+    .catch(() => null)
+    .finally(() => {
+      delete loadingMusicPromises[trackName];
+    });
+
+  loadingMusicPromises[trackName] = p;
+  return p;
+}
+
+function loadSfxBuffer(key) {
+  if (decodedSfxCache[key]) {
+    return Promise.resolve(decodedSfxCache[key]);
+  }
+  if (loadingSfxPromises[key]) {
+    return loadingSfxPromises[key];
+  }
+  const url = SFX_FILES[key];
+  const ctx = ensureAudioContext();
+  if (!ctx || !url) return Promise.resolve(null);
+
+  const p = fetch(url)
+    .then((res) => {
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return res.arrayBuffer();
+    })
+    .then((ab) => ctx.decodeAudioData(ab))
+    .then((buffer) => {
+      decodedSfxCache[key] = buffer;
+      return buffer;
+    })
+    .catch(() => null)
+    .finally(() => {
+      delete loadingSfxPromises[key];
+    });
+
+  loadingSfxPromises[key] = p;
+  return p;
+}
+
+function playDecodedBuffer(ctx, buffer, volume, rate) {
+  if (!ctx || !sfxMasterGain || !buffer) return;
+  try {
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+    src.playbackRate.setValueAtTime(Math.max(0.5, Math.min(2.0, rate)), ctx.currentTime);
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(Math.max(0, Math.min(1, volume)), ctx.currentTime);
+
+    src.connect(gain);
+    gain.connect(sfxMasterGain);
+    src.start(0);
+  } catch (_) {
+    // Ignore transient Web Audio errors
+  }
+}
+
+// Plays SFX exclusively via Web Audio API (respects device Silent Mode on iOS/mobile).
+// Never gated by the music mute toggle — music toggle mutes ONLY background music.
+function playSfx(key, { volume = 0.55, rate = 1.0 } = {}) {
+  const ctx = ensureAudioContext();
+  if (!ctx) return;
+
+  const cached = decodedSfxCache[key];
+  if (cached) {
+    playDecodedBuffer(ctx, cached, volume, rate);
+    return;
+  }
+
+  const requestedAt = Date.now();
+  loadSfxBuffer(key).then((buffer) => {
+    if (!buffer) return;
+    // Only play if decoded promptly so delayed sounds never echo unexpectedly
+    if (Date.now() - requestedAt <= 250) {
+      playDecodedBuffer(ctx, buffer, volume, rate);
+    }
+  });
+}
+
+function clearLoopTimer() {
+  if (loopTimeoutId !== null) {
+    clearTimeout(loopTimeoutId);
+    loopTimeoutId = null;
+  }
+}
+
+function stopFallbackAudio() {
+  Object.values(fallbackHtmlAudio).forEach((el) => {
+    try {
+      if (!el.paused) el.pause();
+    } catch (_) {
+      // Ignore pause errors
+    }
+  });
+}
+
+function playFallbackHtmlMusic(trackName) {
+  stopFallbackAudio();
+  const track = MUSIC_TRACKS[trackName];
+  if (!track || typeof Audio === 'undefined') return;
+  if (!fallbackHtmlAudio[trackName]) {
+    const el = new Audio(track.url);
+    el.loop = true;
+    el.preload = 'auto';
+    if (trackName === 'battle') {
+      el.addEventListener('timeupdate', () => {
+        if (el.currentTime >= 11.5) {
+          el.currentTime = 0;
+        }
+      });
+    }
+    fallbackHtmlAudio[trackName] = el;
+  }
+  const el = fallbackHtmlAudio[trackName];
+  el.volume = track.volume;
+  try {
+    if ('preservesPitch' in el) el.preservesPitch = false;
+    el.playbackRate = trackName === 'battle' && battleUrgent ? 1.12 : 1.0;
+  } catch (_) {}
+  const p = el.play();
+  if (p && typeof p.catch === 'function') p.catch(() => {});
+}
+
+function stopActiveMusicNodes(fadeSec = 0.12) {
+  clearLoopTimer();
+  musicSessionToken += 1;
+  activeTrackName = null;
+  stopFallbackAudio();
+
+  const ctx = audioCtx;
+  const toStop = activeSources;
+  activeSources = [];
+  if (!ctx || toStop.length === 0) return;
+
+  const now = ctx.currentTime;
+  toStop.forEach(({ src, gain }) => {
+    try {
+      gain.gain.cancelScheduledValues(now);
+      gain.gain.setValueAtTime(gain.gain.value, now);
+      gain.gain.linearRampToValueAtTime(0.0001, now + fadeSec);
+      src.stop(now + fadeSec + 0.03);
+    } catch (_) {
+      try { src.stop(); } catch (__) {}
+    }
+  });
+}
+
+function getDesiredTrackName() {
+  if (isMusicMuted()) return null;
+  if (battleMusicShouldPlay) return 'battle';
+  if (lobbyMusicShouldPlay) return 'lobby';
+  if (homeMusicShouldPlay) return 'home';
+  return null;
+}
+
+function applyBattlePlaybackRate() {
+  const targetRate = battleUrgent ? 1.12 : 1.0;
+  if (audioCtx) {
+    const now = audioCtx.currentTime;
+    activeSources.forEach(({ src, trackName }) => {
+      if (trackName !== 'battle') return;
+      try {
+        src.playbackRate.cancelScheduledValues(now);
+        src.playbackRate.setValueAtTime(src.playbackRate.value, now);
+        src.playbackRate.linearRampToValueAtTime(targetRate, now + 0.25);
+      } catch (_) {
+        // Ignore rate ramp errors
+      }
+    });
+  }
+  const fb = fallbackHtmlAudio.battle;
+  if (fb && !fb.paused) {
+    try { fb.playbackRate = targetRate; } catch (_) {}
+  }
+}
+
+function startCrossfadeDeck(trackName, token, isFirstEntry = false) {
+  if (token !== musicSessionToken || getDesiredTrackName() !== trackName) return;
+  const ctx = ensureAudioContext();
+  const entry = decodedMusicCache[trackName];
+  const track = MUSIC_TRACKS[trackName];
+  if (!ctx || !musicMasterGain || !entry || !track) return;
+
+  const { buffer, trimStart, trimEnd, loopDuration } = entry;
+  const targetVol = track.volume;
+  const now = ctx.currentTime;
+  const rate = trackName === 'battle' && battleUrgent ? 1.12 : 1.0;
+
+  // Use native Web Audio sample-accurate gapless loop for battle-bgm.mp3 (0:00 -> 0:11)
+  if (trackName === 'battle') {
+    clearLoopTimer();
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+    src.loop = true;
+    src.loopStart = trimStart;
+    src.loopEnd = trimEnd;
+    src.playbackRate.setValueAtTime(rate, now);
+
+    const deckGain = ctx.createGain();
+    deckGain.gain.setValueAtTime(0.0001, now);
+    deckGain.gain.linearRampToValueAtTime(targetVol, now + 0.08);
+    src.connect(deckGain);
+    deckGain.connect(musicMasterGain);
+
+    const record = { src, gain: deckGain, trackName };
+    activeSources = [...activeSources.filter((item) => item.trackName !== trackName), record];
+    src.onended = () => {
+      activeSources = activeSources.filter((item) => item !== record);
+    };
+
+    try {
+      src.start(now, trimStart);
+    } catch (_) {
+      return;
+    }
+    return;
+  }
+
+  const maxXfade = 1.8;
+  const xfade = Math.min(maxXfade, Math.max(0.35, loopDuration * 0.22));
+
+  const src = ctx.createBufferSource();
+  src.buffer = buffer;
+  src.playbackRate.setValueAtTime(rate, now);
+
+  const deckGain = ctx.createGain();
+  src.connect(deckGain);
+  deckGain.connect(musicMasterGain);
+
+  if (isFirstEntry) {
+    deckGain.gain.setValueAtTime(0.0001, now);
+    deckGain.gain.linearRampToValueAtTime(targetVol, now + 0.35);
+  } else {
+    deckGain.gain.setValueAtTime(0.0001, now);
+    if (deckGain.gain.setValueCurveAtTime) {
+      deckGain.gain.setValueCurveAtTime(
+        new Float32Array([0, 0.28, 0.56, 0.78, 0.92, 0.98, 1].map((v) => v * targetVol)),
+        now,
+        xfade
+      );
+    } else {
+      deckGain.gain.linearRampToValueAtTime(targetVol, now + xfade);
+    }
+  }
+
+  const outgoing = activeSources.filter((item) => item.trackName === trackName);
+  outgoing.forEach((item) => {
+    try {
+      item.gain.gain.cancelScheduledValues(now);
+      const cur = item.gain.gain.value;
+      if (item.gain.gain.setValueCurveAtTime) {
+        item.gain.gain.setValueCurveAtTime(
+          new Float32Array([1, 0.94, 0.82, 0.64, 0.42, 0.2, 0].map((v) => v * cur)),
+          now,
+          xfade
+        );
+      } else {
+        item.gain.gain.setValueAtTime(cur, now);
+        item.gain.gain.linearRampToValueAtTime(0.0001, now + xfade);
+      }
+      item.src.stop(now + xfade + 0.05);
+    } catch (_) {
+      try { item.src.stop(); } catch (__) {}
+    }
+  });
+
+  const record = { src, gain: deckGain, trackName };
+  activeSources = [...activeSources.filter((item) => item.trackName !== trackName), record];
+
+  src.onended = () => {
+    activeSources = activeSources.filter((item) => item !== record);
+  };
+
+  try {
+    src.start(now, trimStart, loopDuration);
+  } catch (_) {
+    return;
+  }
+
+  const effectivePlaySec = Math.max(0.5, (loopDuration - xfade) / rate);
+  clearLoopTimer();
+  loopTimeoutId = setTimeout(() => {
+    startCrossfadeDeck(trackName, token, false);
+  }, Math.floor(effectivePlaySec * 1000));
+}
+
+function syncMusicLoops() {
+  if (typeof window === 'undefined') return;
+  const desired = getDesiredTrackName();
+
+  if (!desired) {
+    if (activeTrackName !== null || activeSources.length > 0) {
+      stopActiveMusicNodes(0.12);
+    }
+    return;
+  }
+
+  const ctx = ensureAudioContext();
+  if (!ctx) {
+    if (activeTrackName !== desired) {
+      activeTrackName = desired;
+      playFallbackHtmlMusic(desired);
+    }
+    return;
+  }
+
+  if (activeTrackName === desired && activeSources.length > 0) {
+    if (desired === 'battle') applyBattlePlaybackRate();
+    return;
+  }
+
+  if (activeTrackName !== desired) {
+    stopActiveMusicNodes(0.15);
+    activeTrackName = desired;
+  }
+
+  const token = musicSessionToken;
+  loadMusicBuffer(desired).then((entry) => {
+    if (token !== musicSessionToken || getDesiredTrackName() !== desired) return;
+    if (!entry) {
+      playFallbackHtmlMusic(desired);
+      return;
+    }
+    if (activeSources.length === 0) {
+      startCrossfadeDeck(desired, token, true);
+    }
+  });
+}
+
+// Unlock audio context, warm-preload core UI SFX, and start pending music on first user gesture
 if (typeof window !== 'undefined') {
   const unlockAudio = () => {
-    if (!audioCtx) {
-      getContext();
-    } else if (audioCtx.state === 'suspended') {
-      audioCtx.resume().catch(() => {});
+    const ctx = ensureAudioContext();
+    preloadCoreSfx();
+    if (ctx && ctx.state === 'suspended') {
+      ctx.resume().then(() => syncMusicLoops()).catch(() => {});
+    } else {
+      syncMusicLoops();
     }
-    syncLobbyMusicLoop();
   };
   window.addEventListener('click', unlockAudio, { passive: true });
   window.addEventListener('touchstart', unlockAudio, { passive: true });
   window.addEventListener('keydown', unlockAudio, { passive: true });
 }
 
-export function isMuted() {
-  if (typeof window === 'undefined') return false;
-  return localStorage.getItem('finnival_muted') === 'true';
-}
-
-export function setMuted(muted) {
-  if (typeof window === 'undefined') return;
-  localStorage.setItem('finnival_muted', String(muted));
-  window.dispatchEvent(new CustomEvent('finnival_mute_change', { detail: { muted } }));
-  syncLobbyMusicLoop();
-}
-
-export function toggleMute() {
-  const next = !isMuted();
-  setMuted(next);
-  return next;
-}
+// --- Single Music-Only Mute API ---
 
 export function isMusicMuted() {
   if (typeof window === 'undefined') return false;
@@ -62,9 +527,11 @@ export function isMusicMuted() {
 
 export function setMusicMuted(muted) {
   if (typeof window === 'undefined') return;
-  localStorage.setItem('finnival_music_muted', String(muted));
-  window.dispatchEvent(new CustomEvent('finnival_music_change', { detail: { musicMuted: muted } }));
-  syncLobbyMusicLoop();
+  const val = Boolean(muted);
+  localStorage.setItem('finnival_music_muted', String(val));
+  window.dispatchEvent(new CustomEvent('finnival_music_change', { detail: { musicMuted: val } }));
+  window.dispatchEvent(new CustomEvent('finnival_mute_change', { detail: { muted: val } }));
+  syncMusicLoops();
 }
 
 export function toggleMusicMute() {
@@ -73,427 +540,191 @@ export function toggleMusicMute() {
   return next;
 }
 
-const LOBBY_MELODY = [
-  523.25, 659.25, 783.99, 659.25, // C5 E5 G5 E5
-  440.00, 523.25, 659.25, 523.25, // A4 C5 E5 C5
-  349.23, 440.00, 523.25, 440.00, // F4 A4 C5 A4
-  392.00, 493.88, 587.33, 493.88  // G4 B4 D5 B4
-];
-
-const LOBBY_BASS = [
-  130.81, null, 130.81, null, // C3
-  110.00, null, 110.00, null, // A2
-  87.31,  null, 87.31,  null, // F2
-  98.00,  null, 98.00,  null  // G2
-];
-
-function playLobbyStep() {
-  if (!lobbyMusicShouldPlay || isMuted() || isMusicMuted()) return;
-  if (!audioCtx || audioCtx.state !== 'running') return;
-
-  const idx = lobbyStep % LOBBY_MELODY.length;
-  lobbyStep = (lobbyStep + 1) % LOBBY_MELODY.length;
-
-  const now = audioCtx.currentTime;
-  const melFreq = LOBBY_MELODY[idx];
-  if (melFreq) {
-    const osc = audioCtx.createOscillator();
-    const gain = audioCtx.createGain();
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(melFreq, now);
-    gain.gain.setValueAtTime(0.001, now);
-    gain.gain.linearRampToValueAtTime(0.032, now + 0.015);
-    gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.24);
-    osc.connect(gain);
-    gain.connect(audioCtx.destination);
-    osc.start(now);
-    osc.stop(now + 0.25);
-  }
-
-  const bassFreq = LOBBY_BASS[idx];
-  if (bassFreq) {
-    const osc = audioCtx.createOscillator();
-    const gain = audioCtx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(bassFreq, now);
-    gain.gain.setValueAtTime(0.001, now);
-    gain.gain.linearRampToValueAtTime(0.04, now + 0.02);
-    gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.36);
-    osc.connect(gain);
-    gain.connect(audioCtx.destination);
-    osc.start(now);
-    osc.stop(now + 0.38);
-  }
+// Backwards-compatible aliases that delegate to the single music-only mute control
+export function isMuted() {
+  return isMusicMuted();
 }
 
-function syncLobbyMusicLoop() {
-  const shouldRun = lobbyMusicShouldPlay && !isMuted() && !isMusicMuted();
-  if (!shouldRun) {
-    if (lobbyMusicTimer) {
-      clearInterval(lobbyMusicTimer);
-      lobbyMusicTimer = null;
-    }
-    return;
-  }
+export function setMuted(muted) {
+  setMusicMuted(muted);
+}
 
-  if (!audioCtx) {
-    const AudioContextClass = typeof window !== 'undefined' && (window.AudioContext || window.webkitAudioContext);
-    if (AudioContextClass) {
-      audioCtx = new AudioContextClass();
-    }
-  }
-  if (audioCtx && audioCtx.state === 'suspended') {
-    audioCtx.resume().catch(() => {});
-  }
+export function toggleMute() {
+  return toggleMusicMute();
+}
 
-  if (!lobbyMusicTimer) {
-    lobbyMusicTimer = setInterval(playLobbyStep, 270);
-  }
+// --- Music Lifecycle ---
+
+export function startHomeMusic() {
+  homeMusicShouldPlay = true;
+  syncMusicLoops();
+}
+
+export function stopHomeMusic() {
+  homeMusicShouldPlay = false;
+  syncMusicLoops();
 }
 
 export function startLobbyMusic() {
   lobbyMusicShouldPlay = true;
-  syncLobbyMusicLoop();
+  syncMusicLoops();
 }
 
 export function stopLobbyMusic() {
   lobbyMusicShouldPlay = false;
-  lobbyStep = 0;
-  if (lobbyMusicTimer) {
-    clearInterval(lobbyMusicTimer);
-    lobbyMusicTimer = null;
+  syncMusicLoops();
+}
+
+export function startBattleMusic() {
+  battleMusicShouldPlay = true;
+  syncMusicLoops();
+}
+
+export function stopBattleMusic() {
+  battleMusicShouldPlay = false;
+  battleUrgent = false;
+  syncMusicLoops();
+}
+
+export function setBattleUrgent(urgent) {
+  const next = Boolean(urgent);
+  if (battleUrgent === next) return;
+  battleUrgent = next;
+  if (activeTrackName === 'battle') {
+    applyBattlePlaybackRate();
   }
 }
 
-// --- Sound Generators ---
+// --- Studio SFX Triggers (Web Audio, muted automatically by phone Silent Mode) ---
+
+export function playUiClick() {
+  playSfx('click', { volume: 0.45 });
+}
+
+export function playToggle() {
+  playSfx('select', { volume: 0.42 });
+}
+
+export function playSelect() {
+  playSfx('select', { volume: 0.44 });
+}
+
+export function playGameStart() {
+  playSfx('start', { volume: 0.55 });
+}
+
+export function playCancel() {
+  playSfx('cancel', { volume: 0.42 });
+}
+
+export function playSuccess() {
+  playSfx('success', { volume: 0.46 });
+}
+
+export function playLeaderboard() {
+  playSfx('leaderboard', { volume: 0.48 });
+}
+
+export function playPairConnect() {
+  playSfx('pair', { volume: 0.52 });
+}
+
+export function playSliderTick() {
+  const nowMs = Date.now();
+  if (nowMs - lastSliderTickTime < SLIDER_TICK_THROTTLE_MS) return;
+  lastSliderTickTime = nowMs;
+  playSfx('select', { volume: 0.26, rate: 1.12 });
+}
+
+// Real recorded studio Kalimba notes for PIN entry keypad (distinct from avatar pop!)
+export function playKeypadTone(digit) {
+  if (digit === 'del' || digit === 'clear') {
+    playSfx('back', { volume: 0.45 });
+    return;
+  }
+  const idx = Number.isInteger(Number(digit)) ? Math.abs(Number(digit)) % 10 : 0;
+  playSfx(`kalimba-${idx}`, { volume: 0.56, rate: 1.0 });
+}
+
+// Bubble-pop chime exclusively for avatar / mascot selection
+export function playMascotChime(index = 0) {
+  const idx = Math.abs(Number(index) || 0) % 8;
+  playSfx('pop', { volume: 0.5, rate: 0.92 + idx * 0.045 });
+}
+
+export function playJoin() {
+  playSfx('join', { volume: 0.52 });
+}
 
 export function playTick(isUrgent = false) {
-  if (isMuted()) return;
-  const ctx = getContext();
-  if (!ctx) return;
-
-  const now = ctx.currentTime;
-  const osc = ctx.createOscillator();
-  const gain = ctx.createGain();
-
-  osc.type = 'triangle';
-  osc.frequency.setValueAtTime(isUrgent ? 880 : 440, now);
-
-  gain.gain.setValueAtTime(0.12, now);
-  gain.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
-
-  osc.connect(gain);
-  gain.connect(ctx.destination);
-
-  osc.start(now);
-  osc.stop(now + 0.07);
+  playSfx('select', { volume: isUrgent ? 0.56 : 0.36, rate: isUrgent ? 1.2 : 1.0 });
 }
 
 export function playSubmit() {
-  if (isMuted()) return;
-  const ctx = getContext();
-  if (!ctx) return;
-
-  const now = ctx.currentTime;
-  const osc = ctx.createOscillator();
-  const gain = ctx.createGain();
-
-  osc.type = 'sine';
-  osc.frequency.setValueAtTime(320, now);
-  osc.frequency.exponentialRampToValueAtTime(640, now + 0.08);
-
-  gain.gain.setValueAtTime(0.18, now);
-  gain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
-
-  osc.connect(gain);
-  gain.connect(ctx.destination);
-
-  osc.start(now);
-  osc.stop(now + 0.1);
+  playSfx('submit', { volume: 0.5 });
 }
 
-export function playFreeze() {
-  if (isMuted()) return;
-  const ctx = getContext();
-  if (!ctx) return;
-
-  const now = ctx.currentTime;
-  [1200, 1750].forEach((freq) => {
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(freq, now);
-    osc.frequency.exponentialRampToValueAtTime(freq * 0.7, now + 0.28);
-
-    gain.gain.setValueAtTime(0.12, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
-
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-
-    osc.start(now);
-    osc.stop(now + 0.32);
-  });
+export function playCorrect(streak = 1) {
+  const rate = Math.min(1.22, 1 + Math.max(0, (Number(streak) || 1) - 1) * 0.04);
+  playSfx('correct', { volume: 0.62, rate });
 }
+
+export function playWrong() {
+  playSfx('wrong', { volume: 0.52 });
+}
+
+// Temporarily muted until custom SFX are chosen
+export function playBlackout() {}
+
+export function playFreeze() {}
 
 export function playHeist() {
-  if (isMuted()) return;
-  const ctx = getContext();
-  if (!ctx) return;
-
-  const now = ctx.currentTime;
-  const notes = [988, 1318]; // B5 -> E6
-  notes.forEach((freq, i) => {
-    const noteStart = now + i * 0.07;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(freq, noteStart);
-
-    gain.gain.setValueAtTime(0.18, noteStart);
-    gain.gain.exponentialRampToValueAtTime(0.001, noteStart + 0.15);
-
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-
-    osc.start(noteStart);
-    osc.stop(noteStart + 0.16);
-  });
+  playSfx('heist', { volume: 0.6 });
 }
 
-export function playScramble() {
-  if (isMuted()) return;
-  const ctx = getContext();
-  if (!ctx) return;
-
-  const now = ctx.currentTime;
-  const osc = ctx.createOscillator();
-  const gain = ctx.createGain();
-
-  osc.type = 'sawtooth';
-  osc.frequency.setValueAtTime(750, now);
-  osc.frequency.exponentialRampToValueAtTime(180, now + 0.38);
-
-  gain.gain.setValueAtTime(0.15, now);
-  gain.gain.exponentialRampToValueAtTime(0.001, now + 0.4);
-
-  osc.connect(gain);
-  gain.connect(ctx.destination);
-
-  osc.start(now);
-  osc.stop(now + 0.42);
-}
+export function playScramble() {}
 
 export function playOracle() {
-  if (isMuted()) return;
-  const ctx = getContext();
-  if (!ctx) return;
-
-  const now = ctx.currentTime;
-  const notes = [1046, 1318, 1568]; // C6, E6, G6
-  notes.forEach((freq, i) => {
-    const noteStart = now + i * 0.08;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(freq, noteStart);
-
-    gain.gain.setValueAtTime(0.16, noteStart);
-    gain.gain.exponentialRampToValueAtTime(0.001, noteStart + 0.22);
-
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-
-    osc.start(noteStart);
-    osc.stop(noteStart + 0.24);
-  });
+  playSfx('oracle', { volume: 0.58 });
 }
 
 export function playDoublePoints() {
-  if (isMuted()) return;
-  const ctx = getContext();
-  if (!ctx) return;
-
-  const now = ctx.currentTime;
-  const chord = [523, 659, 784, 1046]; // C5, E5, G5, C6 (Hype Brass)
-  chord.forEach((freq) => {
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(freq, now);
-
-    gain.gain.setValueAtTime(0.16, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.65);
-
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-
-    osc.start(now);
-    osc.stop(now + 0.7);
-  });
+  playSfx('double', { volume: 0.64 });
 }
 
 export function playPodium() {
-  if (isMuted()) return;
-  const ctx = getContext();
-  if (!ctx) return;
-
-  const now = ctx.currentTime;
-  const arpeggio = [523, 659, 784, 1046];
-  arpeggio.forEach((freq, i) => {
-    const noteStart = now + i * 0.12;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(freq, noteStart);
-
-    gain.gain.setValueAtTime(0.18, noteStart);
-    gain.gain.exponentialRampToValueAtTime(0.001, noteStart + 0.35);
-
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-
-    osc.start(noteStart);
-    osc.stop(noteStart + 0.38);
-  });
+  playSfx('podium', { volume: 0.62 });
 }
 
 export function playChatPop() {
-  if (isMuted()) return;
-  const ctx = getContext();
-  if (!ctx) return;
-
-  const now = ctx.currentTime;
-  const osc = ctx.createOscillator();
-  const gain = ctx.createGain();
-
-  osc.type = 'sine';
-  osc.frequency.setValueAtTime(400, now);
-  osc.frequency.exponentialRampToValueAtTime(600, now + 0.05);
-
-  gain.gain.setValueAtTime(0.08, now); // Soft volume
-  gain.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
-
-  osc.connect(gain);
-  gain.connect(ctx.destination);
-
-  osc.start(now);
-  osc.stop(now + 0.07);
+  playSfx('chat', { volume: 0.42 });
 }
 
 export function playEmojiSound(emoji) {
-  if (isMuted()) return;
   const nowMs = Date.now();
-  if (nowMs - lastEmojiSoundTime < EMOJI_AUDIO_THROTTLE_MS) {
-    return; // 300ms global throttle
-  }
+  if (nowMs - lastEmojiSoundTime < EMOJI_AUDIO_THROTTLE_MS) return;
   lastEmojiSoundTime = nowMs;
 
-  const ctx = getContext();
-  if (!ctx) return;
-
-  const now = ctx.currentTime;
-  // ±10% random pitch jitter
-  const jitter = 0.9 + Math.random() * 0.2;
-
   switch (emoji) {
-    case '🔥': {
-      // Sizzle / whoosh
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'sawtooth';
-      osc.frequency.setValueAtTime(300 * jitter, now);
-      osc.frequency.exponentialRampToValueAtTime(100, now + 0.25);
-      gain.gain.setValueAtTime(0.14, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.26);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(now);
-      osc.stop(now + 0.28);
+    case '🔥':
+      playSfx('double', { volume: 0.45 });
       break;
-    }
-    case '💀': {
-      // Comical hollow bonk
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(160 * jitter, now);
-      osc.frequency.exponentialRampToValueAtTime(80, now + 0.18);
-      gain.gain.setValueAtTime(0.2, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(now);
-      osc.stop(now + 0.22);
+    case '💀':
+      playSfx('wrong', { volume: 0.42 });
       break;
-    }
-    case '😭': {
-      // Descending cartoon whine
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(450 * jitter, now);
-      osc.frequency.exponentialRampToValueAtTime(180, now + 0.32);
-      gain.gain.setValueAtTime(0.15, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.34);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(now);
-      osc.stop(now + 0.35);
+    case '😭':
+      playSfx('back', { volume: 0.42 });
       break;
-    }
-    case '😂': {
-      // Bouncy giggle blips
-      [540 * jitter, 720 * jitter].forEach((freq, idx) => {
-        const start = now + idx * 0.08;
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
-        osc.type = 'sine';
-        osc.frequency.setValueAtTime(freq, start);
-        gain.gain.setValueAtTime(0.15, start);
-        gain.gain.exponentialRampToValueAtTime(0.001, start + 0.07);
-        osc.connect(gain);
-        gain.connect(ctx.destination);
-        osc.start(start);
-        osc.stop(start + 0.08);
-      });
+    case '😂':
+      playSfx('pop', { volume: 0.48, rate: 1.18 });
       break;
-    }
-    case '👑': {
-      // Triumphant royal bell
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(880 * jitter, now);
-      gain.gain.setValueAtTime(0.18, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.45);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(now);
-      osc.stop(now + 0.48);
+    case '👑':
+      playSfx('podium', { volume: 0.48 });
       break;
-    }
-    case '🪝': {
-      // Metallic zip / hook whoosh
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'sawtooth';
-      osc.frequency.setValueAtTime(280 * jitter, now);
-      osc.frequency.exponentialRampToValueAtTime(1200 * jitter, now + 0.14);
-      gain.gain.setValueAtTime(0.15, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(now);
-      osc.stop(now + 0.18);
+    case '🪝':
+      playSfx('heist', { volume: 0.48 });
       break;
-    }
     default:
-      playSubmit();
+      playSfx('chat', { volume: 0.42 });
   }
 }

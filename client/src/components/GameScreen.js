@@ -3,7 +3,26 @@ import { motion, AnimatePresence } from 'framer-motion';
 import MatchGame from './MatchGame';
 import { resolveImageUrl } from '../utils/imageUrl';
 import { evaluateShortAnswer } from '../utils/shortAnswerMatcher';
-import { playTick, playSubmit, playFreeze, playHeist, playScramble, playOracle, playDoublePoints } from '../utils/sound';
+import {
+  playTick,
+  playSubmit,
+  playFreeze,
+  playHeist,
+  playScramble,
+  playOracle,
+  playBlackout,
+  playCorrect,
+  playWrong,
+  playDoublePoints,
+  playToggle,
+  playSelect,
+  playCancel,
+  playSliderTick,
+  startBattleMusic,
+  stopBattleMusic,
+  setBattleUrgent
+} from '../utils/sound';
+import PlayerAvatar from './PlayerAvatar';
 
 
 const OPTION_COLORS = ['option-red', 'option-blue', 'option-yellow', 'option-green'];
@@ -411,9 +430,10 @@ function GameScreen({ socket, gameState, room, playerId, answerCount }) {
   }, [room?.isDoublePoints]);
 
   const lastTickSecRef = useRef(null);
+  const lastRevealSoundIdxRef = useRef(null);
   useEffect(() => {
     lastTickSecRef.current = null;
-  }, [gameState?.questionIndex]);
+  }, [gameState?.index]);
 
   const [answered, setAnswered] = useState(false);
   const [eliminated, setEliminated] = useState(null);
@@ -540,14 +560,25 @@ function GameScreen({ socket, gameState, room, playerId, answerCount }) {
   useEffect(() => {
     const handlePowerEffect = (effect) => {
       if (effect.type === 'hint') {
+        playOracle();
         if (!effect.qType || effect.qType === 'classic') setEliminated(effect.eliminate);
         if (effect.qType === 'short_answer') setMaskedHint(effect.masked);
         if (effect.qType === 'slider') setSliderSafeRange({ safeMin: effect.safeMin, safeMax: effect.safeMax });
         if (effect.qType === 'match') setOracleMatchPair({ questionIndex: gameState?.index, autoPair: effect.autoPair });
       }
-      if (effect.type === 'blind') setBlindedUntil(Date.now() + effect.duration);
-      if (effect.type === 'frozen') setFrozenUntil(Date.now() + (effect.duration || 5000));
+      if (effect.type === 'blind') {
+        playBlackout();
+        setBlindedUntil(Date.now() + effect.duration);
+      }
+      if (effect.type === 'frozen') {
+        playFreeze();
+        setFrozenUntil(Date.now() + (effect.duration || 5000));
+      }
+      if (effect.type === 'steal') {
+        playHeist();
+      }
       if (effect.type === 'scramble') {
+        playScramble();
         setScrambledUntil(Date.now() + (effect.duration || 10000));
         setMatchScrambleTrigger(Date.now());
         if (!effect.qType || effect.qType === 'classic') {
@@ -618,9 +649,11 @@ function GameScreen({ socket, gameState, room, playerId, answerCount }) {
   const activatePower = () => {
     if (!me?.power || isPaused) return;
     if (powerMeta?.needsTarget) {
+      playSelect();
       setPickingTarget(true);
       return;
     }
+    playSelect();
     if (me?.power === 'hint' && question?.type === 'match') {
       socket.emit('usePower', { currentPairs: matchPairsRef.current });
       return;
@@ -630,14 +663,65 @@ function GameScreen({ socket, gameState, room, playerId, answerCount }) {
 
   const activateOnTarget = (targetId) => {
     if (isPaused) return;
+    playSubmit();
     socket.emit('usePower', { targetId });
     setPickingTarget(false);
   };
 
-  const skipQuestion = () => socket.emit('hostSkipQuestion');
-  const togglePause = () => socket.emit('hostTogglePause');
-  const banPlayer = (targetId) => socket.emit('banPlayer', { playerId: targetId });
-  const kickPlayer = (targetId) => socket.emit('kickPlayer', { playerId: targetId });
+  const skipQuestion = () => {
+    playCancel();
+    socket.emit('hostSkipQuestion');
+  };
+  const togglePause = () => {
+    playToggle();
+    socket.emit('hostTogglePause');
+  };
+  const banPlayer = (targetId) => {
+    playCancel();
+    socket.emit('banPlayer', { playerId: targetId });
+  };
+  const kickPlayer = (targetId) => {
+    playCancel();
+    socket.emit('kickPlayer', { playerId: targetId });
+  };
+
+  const hasQuestion = Boolean(gameState && question);
+  const isReveal = Boolean(gameState?.isReveal);
+
+  useEffect(() => {
+    if (!hasQuestion || isReveal) {
+      stopBattleMusic();
+    } else {
+      startBattleMusic();
+      if (index !== undefined) playSelect();
+    }
+    return () => stopBattleMusic();
+  }, [hasQuestion, isReveal, index]);
+
+  useEffect(() => {
+    setBattleUrgent(hasQuestion && timeLeft <= 5 && timeLeft > 0 && !isReveal && !isPaused);
+  }, [hasQuestion, timeLeft, isReveal, isPaused]);
+
+  useEffect(() => {
+    if (!hasQuestion || isReveal || isPaused) return;
+    const sec = Math.ceil(timeLeft);
+    if (sec > 0 && sec <= 5 && lastTickSecRef.current !== sec) {
+      lastTickSecRef.current = sec;
+      playTick(sec <= 3);
+    }
+  }, [hasQuestion, timeLeft, isReveal, isPaused]);
+
+  useEffect(() => {
+    if (!hasQuestion || !isReveal || isHost) return;
+    if (lastRevealSoundIdxRef.current === index) return;
+    lastRevealSoundIdxRef.current = index;
+    const revealResult = gameState?.playerResults?.[playerId] || answerAck;
+    if (revealResult?.correct) {
+      playCorrect(revealResult.streak || 1);
+    } else {
+      playWrong();
+    }
+  }, [hasQuestion, isReveal, gameState?.playerResults, answerAck, index, playerId, isHost]);
 
   if (!gameState || !question) return null;
 
@@ -790,7 +874,10 @@ function GameScreen({ socket, gameState, room, playerId, answerCount }) {
           </motion.button>
           <motion.button
             className="btn btn-danger"
-            onClick={() => socket.emit('endGameEarly')}
+            onClick={() => {
+              playCancel();
+              socket.emit('endGameEarly');
+            }}
             whileHover={{ scale: 1.03 }}
             whileTap={{ scale: 0.97 }}
             style={{ flex: 1, minWidth: 160 }}
@@ -820,7 +907,7 @@ function GameScreen({ socket, gameState, room, playerId, answerCount }) {
                 }}
               >
                 <span style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 700 }}>
-                  <span style={{ fontSize: '1.3rem' }}>{p.avatar}</span>
+                  <PlayerAvatar avatar={p.avatar} name={p.name} size={28} borderWidth={2} />
                   {p.name}
                   {p.frozen && <span title="Frozen">❄️</span>}
                   {!p.connected && <span title="Disconnected" style={{ color: 'var(--red)' }}>⚠️</span>}
@@ -910,13 +997,18 @@ function GameScreen({ socket, gameState, room, playerId, answerCount }) {
                   onClick={() => activateOnTarget(p.id)}
                   whileHover={{ scale: 1.05, y: -2 }}
                   whileTap={{ scale: 0.94 }}
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}
                 >
-                  {p.avatar} {p.name}
+                  <PlayerAvatar avatar={p.avatar} name={p.name} size={24} borderWidth={2} />
+                  {p.name}
                 </motion.button>
               ))}
               <motion.button
                 className="btn btn-danger"
-                onClick={() => setPickingTarget(false)}
+                onClick={() => {
+                  playCancel();
+                  setPickingTarget(false);
+                }}
                 whileHover={{ scale: 1.04 }}
                 whileTap={{ scale: 0.94 }}
               >
@@ -1201,7 +1293,10 @@ function GameScreen({ socket, gameState, room, playerId, answerCount }) {
                 min={question.min} 
                 max={question.max} 
                 value={sliderValue}
-                onChange={(e) => setSliderValue(Number(e.target.value))}
+                onChange={(e) => {
+                  playSliderTick();
+                  setSliderValue(Number(e.target.value));
+                }}
                 disabled={answered || isFrozen || gameState?.isReveal || isPaused}
                 className="custom-slider"
                 style={{ width: '100%', maxWidth: 600, marginBottom: 12 }}

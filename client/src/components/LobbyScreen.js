@@ -3,12 +3,19 @@ import { QRCodeSVG } from 'qrcode.react';
 import {
   playChatPop,
   playEmojiSound,
-  isMuted,
-  isMusicMuted,
-  toggleMusicMute,
+  playJoin,
+  playUiClick,
+  playToggle,
+  playSelect,
+  playGameStart,
+  playCancel,
+  playSuccess,
+  playSubmit,
+  playWrong,
   startLobbyMusic,
   stopLobbyMusic
 } from '../utils/sound';
+import PlayerAvatar from './PlayerAvatar';
 import { motion, AnimatePresence, Reorder, useDragControls } from 'framer-motion';
 import { resolveImageUrl, normalizeImageInput, compressImage, preloadImages } from '../utils/imageUrl';
 import { downloadJsonPack, parseImportedPack } from '../utils/questionPack';
@@ -246,13 +253,23 @@ function SortableQuestionItem({
   total,
   meta,
   isEditing,
+  isJustSaved,
   isConfirmingDelete,
   onEdit,
   onRemove,
-  onDragEnd
+  onDragEnd,
+  onOpenImagePicker,
+  onClearImage
 }) {
   const dragControls = useDragControls();
   const canReorder = total > 1;
+  const rawImg = question.imageUrl || question.image;
+  const thumbSrc = rawImg ? resolveImageUrl(rawImg) : null;
+  const [thumbFailed, setThumbFailed] = useState(false);
+
+  useEffect(() => {
+    setThumbFailed(false);
+  }, [thumbSrc]);
 
   const handleCardPointerDown = (e) => {
     if (!canReorder) return;
@@ -288,7 +305,8 @@ function SortableQuestionItem({
         zIndex: 30,
         cursor: 'grabbing'
       }}
-      className={`card quiz-queue-card${canReorder ? ' is-draggable' : ''}${isEditing ? ' is-editing' : ''}`}
+      className={`card quiz-queue-card${canReorder ? ' is-draggable' : ''}${isEditing ? ' is-editing' : ''}${isJustSaved ? ' is-just-saved' : ''}`}
+      data-question-index={index}
       onPointerDown={handleCardPointerDown}
     >
       {canReorder && (
@@ -317,8 +335,54 @@ function SortableQuestionItem({
           <span style={{ fontSize: '0.8rem', fontWeight: 700, color: 'var(--muted)' }}>
             ⏱️ {formatTimeBadge(question.timeLimit)}
           </span>
-          {(question.imageUrl || question.image) && (
-            <span style={{ fontSize: '0.8rem', fontWeight: 700, color: 'var(--plum)' }}>🖼️ Image</span>
+          {rawImg ? (
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5, marginLeft: 2 }}>
+              {thumbSrc && !thumbFailed && (
+                <img
+                  src={thumbSrc}
+                  alt=""
+                  referrerPolicy="no-referrer"
+                  onError={() => setThumbFailed(true)}
+                  style={{
+                    width: 42,
+                    height: 42,
+                    borderRadius: 8,
+                    objectFit: 'cover',
+                    border: '2px solid var(--indigo-deep)',
+                    background: 'var(--cream)'
+                  }}
+                />
+              )}
+              <button
+                type="button"
+                className="btn btn-secondary"
+                style={{ padding: '4px 8px', fontSize: '0.76rem' }}
+                onClick={() => onOpenImagePicker(index)}
+                title="Swap image"
+              >
+                🔄 Swap
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger"
+                style={{ padding: '4px 7px', fontSize: '0.76rem' }}
+                onClick={() => onClearImage(index)}
+                title="Remove image"
+                aria-label={`Remove image from question ${index + 1}`}
+              >
+                ✕
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              className="btn btn-secondary"
+              style={{ padding: '3px 8px', fontSize: '0.76rem' }}
+              onClick={() => onOpenImagePicker(index)}
+              title="Search & attach an image"
+            >
+              + 🖼️
+            </button>
           )}
         </div>
       </div>
@@ -356,8 +420,6 @@ function LobbyScreen({ socket, room, pin, playerId, setScreen }) {
   const [editingIndex, setEditingIndex] = useState(null);
   const [editorVersion, setEditorVersion] = useState(0);
 
-  const [musicMuted, setLocalMusicMuted] = useState(isMusicMuted());
-  const [globalMuted, setLocalGlobalMuted] = useState(isMuted());
   const settings = room?.settings || { powerMode: 'choose', powerCooldownSec: 120, shuffleQuestions: false };
   const [showRules, setShowRules] = useState(false);
   const [isCustomCooldown, setIsCustomCooldown] = useState(![60, 120, 180, -1].includes(settings.powerCooldownSec));
@@ -393,12 +455,22 @@ function LobbyScreen({ socket, room, pin, playerId, setScreen }) {
   const [aiDifficulty, setAiDifficulty] = useState('mixed');
   const [aiTimeLimit, setAiTimeLimit] = useState(20);
   const aiTimePicker = useCustomTimePicker(aiTimeLimit, setAiTimeLimit);
+  const [aiReferences, setAiReferences] = useState([]);
+  const [aiIncludeImages, setAiIncludeImages] = useState(false);
   const [aiGenerating, setAiGenerating] = useState(false);
   const [aiResultMsg, setAiResultMsg] = useState(null);
   const [aiError, setAiError] = useState(null);
 
+  // Per-question & manual-editor image picker (Swap / Search / Upload / Remove)
+  const [imagePickerTarget, setImagePickerTarget] = useState(null);
+  const [imagePickerQuery, setImagePickerQuery] = useState('');
+  const [imagePickerResults, setImagePickerResults] = useState([]);
+  const [imagePickerLoading, setImagePickerLoading] = useState(false);
+  const [imagePickerUploading, setImagePickerUploading] = useState(false);
+  const [imagePickerError, setImagePickerError] = useState(null);
+  const [highlightedQuestionIdx, setHighlightedQuestionIdx] = useState(null);
+
   // Manual image upload
-  const [uploadingImage, setUploadingImage] = useState(false);
   const [imageLoaded, setImageLoaded] = useState(false);
   const [importingImageUrl, setImportingImageUrl] = useState(false);
   const [imageError, setImageError] = useState(false);
@@ -434,6 +506,20 @@ function LobbyScreen({ socket, room, pin, playerId, setScreen }) {
   const previewTimeoutRef = useRef(null);
   const importAbortRef = useRef(null);
   const previewImgRef = useRef(null);
+  const imagePickerFileRef = useRef(null);
+  const highlightTimerRef = useRef(null);
+  const aiRefInputRef = useRef(null);
+  const aiReferencesRef = useRef([]);
+  aiReferencesRef.current = aiReferences;
+
+  const prevPlayerCountRef = useRef(room?.players?.length || 0);
+  useEffect(() => {
+    const count = room?.players?.length || 0;
+    if (count > prevPlayerCountRef.current) {
+      playJoin();
+    }
+    prevPlayerCountRef.current = count;
+  }, [room?.players?.length]);
 
   const isHost = room?.host?.id === playerId;
 
@@ -451,6 +537,10 @@ function LobbyScreen({ socket, room, pin, playerId, setScreen }) {
         importAbortRef.current.abort();
         importAbortRef.current = null;
       }
+      if (highlightTimerRef.current) {
+        clearTimeout(highlightTimerRef.current);
+        highlightTimerRef.current = null;
+      }
       if (reorderTimerRef.current) {
         clearTimeout(reorderTimerRef.current);
         reorderTimerRef.current = null;
@@ -459,19 +549,16 @@ function LobbyScreen({ socket, room, pin, playerId, setScreen }) {
         pendingReorderRef.current = false;
         socket.emit('setQuestions', { questions: questionsRef.current });
       }
+      aiReferencesRef.current.forEach((ref) => {
+        if (ref.previewUrl) URL.revokeObjectURL(ref.previewUrl);
+      });
     };
   }, [socket]);
 
   useEffect(() => {
     startLobbyMusic();
-    const onMusicChange = (e) => setLocalMusicMuted(e.detail.musicMuted);
-    const onMuteChange = (e) => setLocalGlobalMuted(e.detail.muted);
-    window.addEventListener('finnival_music_change', onMusicChange);
-    window.addEventListener('finnival_mute_change', onMuteChange);
     return () => {
       stopLobbyMusic();
-      window.removeEventListener('finnival_music_change', onMusicChange);
-      window.removeEventListener('finnival_mute_change', onMuteChange);
     };
   }, []);
 
@@ -833,7 +920,7 @@ function LobbyScreen({ socket, room, pin, playerId, setScreen }) {
 
   useEffect(() => {
     clearPendingImageImport();
-    if (builderTab !== 'manual' || uploadingImage) return;
+    if (builderTab !== 'manual') return;
 
     const raw = (newQuestion.imageUrl || '').trim();
     if (!raw) {
@@ -904,46 +991,7 @@ function LobbyScreen({ socket, room, pin, playerId, setScreen }) {
     return () => {
       clearPendingImageImport();
     };
-  }, [newQuestion.imageUrl, builderTab, uploadingImage, editorVersion]);
-
-  const handleImageUpload = async (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    clearPendingImageImport();
-    setImportingImageUrl(false);
-    setImageUploadError(null);
-    if (file.size > 15 * 1024 * 1024) {
-      setImageUploadError('Image is too large (max 15MB).');
-      e.target.value = '';
-      return;
-    }
-    try {
-      setUploadingImage(true);
-      const processedFile = await compressImage(file);
-      const formData = new FormData();
-      formData.append('image', processedFile);
-      const headers = await buildAuthHeaders();
-      const res = await fetch(`${serverUrl}/api/upload-image`, {
-        method: 'POST',
-        headers,
-        body: formData
-      });
-      const data = await res.json();
-      if (data.imageUrl) {
-        setNewQuestion((prev) => ({ ...prev, imageUrl: data.imageUrl }));
-        setImageLoaded(false);
-        setImageError(false);
-        preloadImages([{ imageUrl: data.imageUrl }]);
-      } else if (data.error) {
-        setImageUploadError(data.error);
-      }
-    } catch (err) {
-      setImageUploadError('Could not upload image right now.');
-    } finally {
-      setUploadingImage(false);
-      e.target.value = '';
-    }
-  };
+  }, [newQuestion.imageUrl, builderTab, editorVersion]);
 
   const handleSendChat = (e) => {
     e?.preventDefault();
@@ -960,6 +1008,7 @@ function LobbyScreen({ socket, room, pin, playerId, setScreen }) {
   };
 
   const toggleAiType = (typeId) => {
+    playToggle();
     setAiTypes((prev) => {
       if (prev.includes(typeId)) {
         return prev.length > 1 ? prev.filter((t) => t !== typeId) : prev;
@@ -969,30 +1018,129 @@ function LobbyScreen({ socket, room, pin, playerId, setScreen }) {
   };
 
   const resolvedAiCount = isCustomAiCount
-    ? Math.min(25, Math.max(1, Math.round(Number(customAiCountInput)) || 10))
+    ? Math.min(30, Math.max(1, Math.round(Number(customAiCountInput)) || 10))
     : aiCount;
 
+  const AI_REF_MAX_FILES = 3;
+  const AI_REF_MAX_BYTES = 10 * 1024 * 1024;
+  const AI_REF_ALLOWED_EXTS = new Set([
+    '.pdf', '.docx', '.pptx', '.txt', '.md', '.csv', '.json',
+    '.jpg', '.jpeg', '.png', '.webp', '.gif'
+  ]);
+
+  const getAiRefIcon = (name) => {
+    const ext = name.includes('.') ? name.slice(name.lastIndexOf('.')).toLowerCase() : '';
+    if (ext === '.pptx') return '📊';
+    if (ext === '.docx' || ext === '.pdf') return '📄';
+    return '📝';
+  };
+
+  const handleAddAiReferences = async (fileList) => {
+    const incoming = Array.from(fileList || []);
+    if (incoming.length === 0) return;
+    setAiError(null);
+
+    const remainingSlots = AI_REF_MAX_FILES - aiReferencesRef.current.length;
+    if (remainingSlots <= 0) {
+      setAiError(`You can attach up to ${AI_REF_MAX_FILES} reference files.`);
+      return;
+    }
+
+    const toProcess = incoming.slice(0, remainingSlots);
+    const errors = [];
+    const added = [];
+
+    if (incoming.length > remainingSlots) {
+      errors.push(`Max ${AI_REF_MAX_FILES} reference files — extra file(s) skipped.`);
+    }
+
+    for (const rawFile of toProcess) {
+      const name = rawFile.name || 'file';
+      const ext = name.includes('.') ? name.slice(name.lastIndexOf('.')).toLowerCase() : '';
+      const isImage = rawFile.type?.startsWith('image/') || ['.jpg', '.jpeg', '.png', '.webp', '.gif'].includes(ext);
+
+      if (!AI_REF_ALLOWED_EXTS.has(ext) && !isImage) {
+        errors.push(`"${name}" isn't a supported format.`);
+        continue;
+      }
+      if (rawFile.size > AI_REF_MAX_BYTES) {
+        errors.push(`"${name}" exceeds the 10MB limit.`);
+        continue;
+      }
+
+      const processedFile = isImage ? await compressImage(rawFile, 1024, 1024, 0.8) : rawFile;
+      const previewUrl = isImage ? URL.createObjectURL(processedFile) : null;
+      added.push({
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        file: processedFile,
+        name,
+        size: processedFile.size,
+        isImage,
+        previewUrl
+      });
+    }
+
+    if (added.length > 0) {
+      setAiReferences((prev) => [...prev, ...added].slice(0, AI_REF_MAX_FILES));
+    }
+    if (errors.length > 0) {
+      setAiError(errors[0]);
+    }
+  };
+
+  const handleRemoveAiReference = (id) => {
+    playCancel();
+    setAiReferences((prev) => {
+      const target = prev.find((r) => r.id === id);
+      if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
+      return prev.filter((r) => r.id !== id);
+    });
+  };
+
   const handleGenerateAiQuiz = async () => {
-    if (!aiTopic.trim() || aiGenerating) return;
+    if ((!aiTopic.trim() && aiReferences.length === 0) || aiGenerating) return;
     setAiGenerating(true);
     setAiError(null);
     setAiResultMsg(null);
     try {
       const sessionToken = sessionStorage.getItem('finnival-sessionToken');
-      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
-      const res = await fetch(`${serverUrl}/api/generate-quiz`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          pin,
-          sessionToken,
-          topic: aiTopic.trim(),
-          count: resolvedAiCount,
-          types: aiTypes,
-          difficulty: aiDifficulty,
-          timeLimit: aiTimeLimit
-        })
-      });
+      let res;
+      if (aiReferences.length > 0) {
+        const formData = new FormData();
+        formData.append('pin', pin);
+        formData.append('sessionToken', sessionToken || '');
+        formData.append('topic', aiTopic.trim());
+        formData.append('count', String(resolvedAiCount));
+        formData.append('types', JSON.stringify(aiTypes));
+        formData.append('difficulty', aiDifficulty);
+        formData.append('timeLimit', String(aiTimeLimit));
+        formData.append('includeImages', String(aiIncludeImages));
+        aiReferences.forEach((ref) => {
+          formData.append('references', ref.file, ref.name);
+        });
+        const headers = await buildAuthHeaders();
+        res = await fetch(`${serverUrl}/api/generate-quiz`, {
+          method: 'POST',
+          headers,
+          body: formData
+        });
+      } else {
+        const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+        res = await fetch(`${serverUrl}/api/generate-quiz`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            pin,
+            sessionToken,
+            topic: aiTopic.trim(),
+            count: resolvedAiCount,
+            types: aiTypes,
+            difficulty: aiDifficulty,
+            timeLimit: aiTimeLimit,
+            includeImages: aiIncludeImages
+          })
+        });
+      }
       const rawText = await res.text();
       let data = null;
       try {
@@ -1004,21 +1152,187 @@ function LobbyScreen({ socket, room, pin, playerId, setScreen }) {
         throw new Error(data.error || 'Could not generate questions right now.');
       }
       const pack = {
-        name: data.packName || aiTopic.trim(),
+        name: data.packName || aiTopic.trim() || aiReferences[0]?.name || 'AI Quiz',
         questions: data.questions,
         source: 'ai'
       };
+      if (data.imagesAttached > 0) {
+        preloadImages(pack.questions);
+      }
       if (questions.length === 0) {
         syncQuestions(pack.questions);
-        setAiResultMsg(`Created ${pack.questions.length} questions! Scroll down to review, edit, or click Start Game.`);
+        playSuccess();
+        const imgNote = data.imagesAttached > 0 ? ` (${data.imagesAttached} with images)` : '';
+        setAiResultMsg(`Created ${pack.questions.length} questions${imgNote}! Scroll down to review, edit, or click Start Game.`);
       } else {
+        playSuccess();
         setPendingImport(pack);
       }
     } catch (err) {
+      playWrong();
       setAiError(err.message || 'Could not generate questions right now.');
     } finally {
       setAiGenerating(false);
     }
+  };
+
+  const deriveImageSearchQuery = (questionText) => {
+    const stop = new Set([
+      'what', 'which', 'who', 'where', 'when', 'why', 'how', 'many', 'much', 'does', 'did', 'done',
+      'used', 'using', 'called', 'known', 'name', 'following', 'about', 'from', 'with', 'that', 'this',
+      'these', 'those', 'into', 'over', 'under', 'between', 'your', 'their', 'have', 'has', 'been',
+      'were', 'was', 'are', 'the', 'and', 'for', 'not', 'you', 'each', 'match', 'correctly', 'select',
+      'true', 'false', 'part', 'component', 'responsible', 'charge', 'making', 'build', 'team', 'member',
+      'members', 'task', 'role', 'main', 'primary', 'correct', 'answer', 'question', 'value', 'type',
+      'correspond', 'performs', 'holds', 'gives', 'according', 'based', 'slide', 'slides', 'pdf'
+    ]);
+    const cleaned = String(questionText || '')
+      .replace(/[^\p{L}\p{N}\s-]/gu, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const words = cleaned.split(' ').filter((w) => w.length >= 3 && !stop.has(w.toLowerCase()));
+    return (words.length > 0 ? words : cleaned.split(' ').filter(Boolean)).slice(0, 4).join(' ');
+  };
+
+  const searchPickerImages = async (query) => {
+    const trimmed = String(query || '').trim();
+    if (!trimmed) {
+      setImagePickerResults([]);
+      setImagePickerError(null);
+      return;
+    }
+    setImagePickerLoading(true);
+    setImagePickerError(null);
+    try {
+      const headers = await buildAuthHeaders();
+      const res = await fetch(`${serverUrl}/api/search-images?q=${encodeURIComponent(trimmed)}`, { headers });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || 'Could not search images right now.');
+      }
+      setImagePickerResults(Array.isArray(data.images) ? data.images : []);
+    } catch (err) {
+      setImagePickerResults([]);
+      setImagePickerError(err.message || 'Could not search images right now.');
+    } finally {
+      setImagePickerLoading(false);
+    }
+  };
+
+  const openImagePicker = (qIdx) => {
+    const q = questionsRef.current[qIdx];
+    if (!q) return;
+    playSelect();
+    const initialQuery = deriveImageSearchQuery(q.text);
+    setImagePickerTarget({ mode: 'question', index: qIdx });
+    setImagePickerQuery(initialQuery);
+    setImagePickerResults([]);
+    setImagePickerError(null);
+    if (initialQuery) {
+      searchPickerImages(initialQuery);
+    }
+  };
+
+  const openEditorImagePicker = () => {
+    playSelect();
+    const initialQuery = deriveImageSearchQuery(newQuestion.text);
+    setImagePickerTarget({ mode: 'editor' });
+    setImagePickerQuery(initialQuery);
+    setImagePickerResults([]);
+    setImagePickerError(null);
+    if (initialQuery) {
+      searchPickerImages(initialQuery);
+    }
+  };
+
+  const closeImagePicker = () => {
+    playCancel();
+    setImagePickerTarget(null);
+    setImagePickerResults([]);
+    setImagePickerError(null);
+    setImagePickerLoading(false);
+    setImagePickerUploading(false);
+  };
+
+  const applyPickedImage = (url) => {
+    if (!imagePickerTarget || !url) return;
+    if (imagePickerTarget.mode === 'editor') {
+      clearPendingImageImport();
+      failedImportUrlsRef.current.clear();
+      browserImgStatusRef.current = 'idle';
+      setImageError(false);
+      setImageUploadError(null);
+      setImageLoaded(false);
+      setImportingImageUrl(false);
+      setNewQuestion((prev) => ({ ...prev, imageUrl: url }));
+      preloadImages([{ imageUrl: url }]);
+      closeImagePicker();
+      return;
+    }
+    const qIdx = imagePickerTarget.index;
+    const current = questionsRef.current;
+    if (!current[qIdx]) return;
+    const updated = current.map((q, idx) => (
+      idx === qIdx ? { ...q, imageUrl: url, image: null } : q
+    ));
+    syncQuestions(updated);
+    preloadImages([updated[qIdx]]);
+    closeImagePicker();
+  };
+
+  const handlePickerFileUpload = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !imagePickerTarget) return;
+    if (!file.type || !file.type.startsWith('image/')) {
+      setImagePickerError('Please choose an image file (JPG, PNG, WEBP, or GIF).');
+      return;
+    }
+    setImagePickerUploading(true);
+    setImagePickerError(null);
+    try {
+      const compressed = await compressImage(file, 1200, 1200, 0.85);
+      const formData = new FormData();
+      formData.append('image', compressed);
+      const headers = await buildAuthHeaders();
+      const res = await fetch(`${serverUrl}/api/upload-image`, {
+        method: 'POST',
+        headers,
+        body: formData
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.imageUrl) {
+        throw new Error(data.error || 'Could not upload image right now.');
+      }
+      applyPickedImage(data.imageUrl);
+    } catch (err) {
+      setImagePickerError(err.message || 'Could not upload image right now.');
+    } finally {
+      setImagePickerUploading(false);
+    }
+  };
+
+  const scrollBackToQuestion = (idx) => {
+    if (idx === null || idx === undefined || idx < 0) return;
+    setTimeout(() => {
+      const el = document.querySelector(`[data-question-index="${idx}"]`);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+      setHighlightedQuestionIdx(idx);
+      if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+      highlightTimerRef.current = setTimeout(() => setHighlightedQuestionIdx(null), 1100);
+    }, 60);
+  };
+
+  const clearQuestionImage = (qIdx) => {
+    const current = questionsRef.current;
+    if (!current[qIdx]) return;
+    playCancel();
+    const updated = current.map((q, idx) => (
+      idx === qIdx ? { ...q, imageUrl: '', image: null } : q
+    ));
+    syncQuestions(updated);
   };
 
   const resetManualEditor = () => {
@@ -1065,15 +1379,21 @@ function LobbyScreen({ socket, room, pin, playerId, setScreen }) {
     };
 
     if (editingIndex !== null) {
+      const returnIdx = editingIndex;
       const updated = questions.map((q, i) => (i === editingIndex ? qToSave : q));
+      playSubmit();
       syncQuestions(updated);
+      resetManualEditor();
+      scrollBackToQuestion(returnIdx);
     } else {
+      playSubmit();
       syncQuestions([...questions, qToSave]);
+      resetManualEditor();
     }
-    resetManualEditor();
   };
 
   const editQuestion = (i) => {
+    playSelect();
     clearPendingImageImport();
     failedImportUrlsRef.current.clear();
     browserImgStatusRef.current = 'idle';
@@ -1103,6 +1423,7 @@ function LobbyScreen({ socket, room, pin, playerId, setScreen }) {
       return;
     }
     setConfirmDeleteQuestionKey(null);
+    playCancel();
     const updated = questions.filter((_, idx) => idx !== i);
     syncQuestions(updated);
     if (editingIndex === i) {
@@ -1114,10 +1435,12 @@ function LobbyScreen({ socket, room, pin, playerId, setScreen }) {
 
   const handleClearAllQuestions = () => {
     if (!confirmClearAll) {
+      playToggle();
       setConfirmClearAll(true);
       setTimeout(() => setConfirmClearAll(false), 3500);
       return;
     }
+    playCancel();
     syncQuestions([]);
     resetManualEditor();
     setConfirmClearAll(false);
@@ -1125,20 +1448,24 @@ function LobbyScreen({ socket, room, pin, playerId, setScreen }) {
   };
 
   const startGame = () => {
+    playGameStart();
     flushReorderSync();
     socket.emit('startGame');
   };
 
   const kickPlayer = (targetId) => {
+    playCancel();
     socket.emit('kickPlayer', { playerId: targetId });
   };
 
   const handleAbandon = () => {
     if (!confirmAbandon) {
+      playToggle();
       setConfirmAbandon(true);
       setTimeout(() => setConfirmAbandon(false), 3500);
       return;
     }
+    playCancel();
     socket.emit('abandonLobby');
     sessionStorage.removeItem('finnival-pin');
     sessionStorage.removeItem('finnival-sessionToken');
@@ -1148,6 +1475,7 @@ function LobbyScreen({ socket, room, pin, playerId, setScreen }) {
   };
 
   const handleLeave = () => {
+    playCancel();
     socket.emit('leaveRoom');
     sessionStorage.removeItem('finnival-pin');
     sessionStorage.removeItem('finnival-sessionToken');
@@ -1158,6 +1486,7 @@ function LobbyScreen({ socket, room, pin, playerId, setScreen }) {
 
   const toggleLock = () => {
     if (lockPending) return;
+    playToggle();
     setLockPending(true);
     const newLocked = !room?.locked;
     socket.emit('setLocked', { locked: newLocked }, () => {
@@ -1168,6 +1497,7 @@ function LobbyScreen({ socket, room, pin, playerId, setScreen }) {
 
   const openSavePackInput = () => {
     if (questions.length === 0) return;
+    playUiClick();
     setSavePackName(aiTopic.trim() || room?.gameName || '');
     setShowSavePack(true);
   };
@@ -1189,11 +1519,13 @@ function LobbyScreen({ socket, room, pin, playerId, setScreen }) {
         throw new Error(data.error || 'Could not save quiz pack right now.');
       }
       await refreshSets();
+      playSuccess();
       setShowSavePack(false);
       setSavePackName('');
       setSaveMsg(`✅ Saved "${trimmed}" to Saved Packs!`);
       setTimeout(() => setSaveMsg(null), 3500);
     } catch (err) {
+      playWrong();
       setSaveMsg(`⚠️ ${err.message || 'Could not save quiz pack right now.'}`);
     } finally {
       setSavingPack(false);
@@ -1201,16 +1533,19 @@ function LobbyScreen({ socket, room, pin, playerId, setScreen }) {
   };
 
   const loadSet = async (setId) => {
+    playSuccess();
     const authToken = authEnabled ? await getToken() : null;
     socket.emit('loadQuestionSet', { setId, authToken });
   };
 
   const deleteSet = async (setId) => {
     if (confirmDeleteSetId !== setId) {
+      playToggle();
       setConfirmDeleteSetId(setId);
       setTimeout(() => setConfirmDeleteSetId((prev) => (prev === setId ? null : prev)), 3500);
       return;
     }
+    playCancel();
     setConfirmDeleteSetId(null);
     try {
       const headers = await buildAuthHeaders();
@@ -1309,6 +1644,7 @@ function LobbyScreen({ socket, room, pin, playerId, setScreen }) {
                 whileHover={{ scale: 1.04 }}
                 whileTap={{ scale: 0.95 }}
                 onClick={() => {
+                  playSuccess();
                   navigator.clipboard?.writeText(joinUrl);
                   setCopiedJoinLink(true);
                   setTimeout(() => setCopiedJoinLink(false), 2000);
@@ -1349,15 +1685,6 @@ function LobbyScreen({ socket, room, pin, playerId, setScreen }) {
             </button>
             <button
               type="button"
-              className="btn btn-secondary"
-              onClick={() => setLocalMusicMuted(toggleMusicMute())}
-              style={{ fontSize: '0.9rem', padding: '8px 16px', opacity: globalMuted ? 0.65 : 1 }}
-              title={globalMuted ? 'Global sound is muted (top-right)' : 'Toggle lobby music'}
-            >
-              {musicMuted ? '🔇 Music: Off' : globalMuted ? '🎵 Music (Muted)' : '🎵 Music: On'}
-            </button>
-            <button
-              type="button"
               className={confirmAbandon ? 'btn btn-danger' : 'btn btn-secondary'}
               onClick={handleAbandon}
               style={{ fontSize: '0.9rem', padding: '8px 16px' }}
@@ -1368,15 +1695,6 @@ function LobbyScreen({ socket, room, pin, playerId, setScreen }) {
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10, marginTop: 14 }}>
             <div style={{ display: 'flex', gap: 10, justifyContent: 'center', flexWrap: 'wrap' }}>
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={() => setLocalMusicMuted(toggleMusicMute())}
-                style={{ fontSize: '0.9rem', padding: '8px 16px', opacity: globalMuted ? 0.65 : 1 }}
-                title={globalMuted ? 'Global sound is muted (top-right)' : 'Toggle lobby music'}
-              >
-                {musicMuted ? '🔇 Music: Off' : globalMuted ? '🎵 Music (Muted)' : '🎵 Music: On'}
-              </button>
               <button
                 type="button"
                 className="btn btn-secondary"
@@ -1413,7 +1731,9 @@ function LobbyScreen({ socket, room, pin, playerId, setScreen }) {
                   exit={{ opacity: 0, scale: 0.9 }}
                   transition={{ delay: i * 0.05, type: 'spring', stiffness: 300, damping: 22 }}
                 >
-                  <div className="player-avatar">{p.avatar}</div>
+                  <div className="player-avatar" style={{ display: 'flex', justifyContent: 'center' }}>
+                    <PlayerAvatar avatar={p.avatar} name={p.name} size={58} borderWidth={3} />
+                  </div>
                   <div style={{ fontWeight: 700 }}>{p.name}</div>
                   {p.isHost && <div style={{ fontSize: '0.8rem', color: 'var(--purple)' }}>👑 Host</div>}
                   {!p.connected && <div style={{ fontSize: '0.8rem', color: 'var(--red)', fontWeight: 700 }}>Connection Lost</div>}
@@ -1498,9 +1818,9 @@ function LobbyScreen({ socket, room, pin, playerId, setScreen }) {
                     initial={{ opacity: 0, x: -12, scale: 0.96 }}
                     animate={{ opacity: 1, x: 0, scale: 1 }}
                     transition={{ type: 'spring', stiffness: 380, damping: 24 }}
-                    style={{ display: 'flex', alignItems: 'baseline', gap: 7, fontSize: '0.9rem' }}
+                    style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: '0.9rem' }}
                   >
-                    <span>{msg.senderAvatar}</span>
+                    <PlayerAvatar avatar={msg.senderAvatar} name={msg.senderName} size={22} borderWidth={1.5} />
                     <strong style={{ color: msg.isHost ? 'var(--amber)' : '#ffffff' }}>
                       {msg.isHost ? 'Host' : msg.senderName}:
                     </strong>
@@ -1541,7 +1861,10 @@ function LobbyScreen({ socket, room, pin, playerId, setScreen }) {
                   type="button"
                   className={showRules ? 'btn btn-primary' : 'btn btn-secondary'}
                   style={{ padding: '6px 14px', fontSize: '0.85rem' }}
-                  onClick={() => setShowRules((prev) => !prev)}
+                  onClick={() => {
+                    playToggle();
+                    setShowRules((prev) => !prev);
+                  }}
                 >
                   {showRules ? 'Done ▴' : 'Customize ▾'}
                 </button>
@@ -1572,7 +1895,10 @@ function LobbyScreen({ socket, room, pin, playerId, setScreen }) {
                                 type="button"
                                 className={settings.powerMode === m.id ? 'btn btn-primary' : 'btn btn-secondary'}
                                 style={{ flex: '1 1 140px', padding: '9px 12px', fontSize: '0.9rem', opacity: settings.powerMode === m.id ? 1 : 0.7 }}
-                                onClick={() => updateSettings({ powerMode: m.id })}
+                                onClick={() => {
+                                  playToggle();
+                                  updateSettings({ powerMode: m.id });
+                                }}
                                 whileHover={{ scale: 1.02 }}
                                 whileTap={{ scale: 0.96 }}
                               >
@@ -1657,7 +1983,10 @@ function LobbyScreen({ socket, room, pin, playerId, setScreen }) {
                             type="button"
                             className={settings.shuffleQuestions ? 'btn btn-success' : 'btn btn-secondary'}
                             style={{ padding: '7px 18px', fontSize: '0.9rem', minWidth: 100 }}
-                            onClick={() => updateSettings({ shuffleQuestions: !settings.shuffleQuestions })}
+                            onClick={() => {
+                              playToggle();
+                              updateSettings({ shuffleQuestions: !settings.shuffleQuestions });
+                            }}
                             whileHover={{ scale: 1.04 }}
                             whileTap={{ scale: 0.94 }}
                           >
@@ -1687,7 +2016,10 @@ function LobbyScreen({ socket, room, pin, playerId, setScreen }) {
                         key={tab.id}
                         type="button"
                         className={`lobby-tab-btn ${active ? 'active' : ''}`}
-                        onClick={() => setBuilderTab(tab.id)}
+                        onClick={() => {
+                          playToggle();
+                          setBuilderTab(tab.id);
+                        }}
                       >
                         {active && (
                           <motion.span
@@ -1716,7 +2048,7 @@ function LobbyScreen({ socket, room, pin, playerId, setScreen }) {
                       <label style={{ display: 'block', marginBottom: 6, fontWeight: 800 }}>Topic</label>
                       <input
                         className="input"
-                        placeholder="e.g. Ocean wildlife, World capitals, 90s anime, Database basics..."
+                        placeholder="e.g. Chapter 4 SQL joins, or attach a file below..."
                         value={aiTopic}
                         onChange={(e) => setAiTopic(e.target.value)}
                         onKeyDown={(e) => {
@@ -1725,11 +2057,91 @@ function LobbyScreen({ socket, room, pin, playerId, setScreen }) {
                             handleGenerateAiQuiz();
                           }
                         }}
-                        style={{ width: '100%', marginBottom: 14 }}
+                        style={{ width: '100%', marginBottom: 12 }}
                       />
 
+                      <div style={{ marginBottom: 14 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap', marginBottom: aiReferences.length > 0 ? 8 : 0 }}>
+                          <label style={{ fontWeight: 800, margin: 0 }}>Reference</label>
+                          <input
+                            ref={aiRefInputRef}
+                            type="file"
+                            multiple
+                            accept=".pdf,.docx,.pptx,.txt,.md,.csv,.json,.jpg,.jpeg,.png,.webp,.gif"
+                            style={{ display: 'none' }}
+                            onChange={(e) => {
+                              handleAddAiReferences(e.target.files);
+                              e.target.value = '';
+                            }}
+                          />
+                          <motion.button
+                            type="button"
+                            className="btn btn-secondary"
+                            disabled={aiReferences.length >= AI_REF_MAX_FILES || aiGenerating}
+                            onClick={() => aiRefInputRef.current?.click()}
+                            whileHover={aiReferences.length >= AI_REF_MAX_FILES || aiGenerating ? undefined : { scale: 1.03 }}
+                            whileTap={aiReferences.length >= AI_REF_MAX_FILES || aiGenerating ? undefined : { scale: 0.96 }}
+                            style={{ padding: '6px 12px', fontSize: '0.84rem' }}
+                          >
+                            + Attach Doc / Photo{aiReferences.length > 0 ? ` (${aiReferences.length}/${AI_REF_MAX_FILES})` : ''}
+                          </motion.button>
+                        </div>
+
+                        {aiReferences.length > 0 && (
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                            {aiReferences.map((ref) => (
+                              <div
+                                key={ref.id}
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: 8,
+                                  padding: '4px 8px 4px 6px',
+                                  borderRadius: 10,
+                                  background: 'var(--cream)',
+                                  border: '2px solid var(--indigo-deep)',
+                                  fontSize: '0.82rem',
+                                  fontWeight: 700,
+                                  maxWidth: '100%'
+                                }}
+                              >
+                                {ref.isImage && ref.previewUrl ? (
+                                  <img
+                                    src={ref.previewUrl}
+                                    alt=""
+                                    style={{ width: 26, height: 26, borderRadius: 6, objectFit: 'cover', border: '1.5px solid var(--indigo-deep)' }}
+                                  />
+                                ) : (
+                                  <span style={{ fontSize: '1.05rem', lineHeight: 1 }}>{getAiRefIcon(ref.name)}</span>
+                                )}
+                                <span style={{ maxWidth: 180, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                  {ref.name}
+                                </span>
+                                <button
+                                  type="button"
+                                  aria-label={`Remove ${ref.name}`}
+                                  onClick={() => handleRemoveAiReference(ref.id)}
+                                  style={{
+                                    border: 'none',
+                                    background: 'transparent',
+                                    color: 'var(--red)',
+                                    fontWeight: 900,
+                                    cursor: 'pointer',
+                                    padding: '0 2px',
+                                    fontSize: '0.9rem',
+                                    lineHeight: 1
+                                  }}
+                                >
+                                  ✕
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
                       <label style={{ display: 'block', marginBottom: 8, fontWeight: 800 }}>Question Types</label>
-                      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 14 }}>
+                      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>
                         {[
                           { id: 'classic', label: '🟦 Choice' },
                           { id: 'short_answer', label: '✍️ Short Answer' },
@@ -1753,6 +2165,22 @@ function LobbyScreen({ socket, room, pin, playerId, setScreen }) {
                         })}
                       </div>
 
+                      <div style={{ marginBottom: 14 }}>
+                        <motion.button
+                          type="button"
+                          className={aiIncludeImages ? 'btn btn-primary' : 'btn btn-secondary'}
+                          style={{ width: '100%', padding: '8px 12px', fontSize: '0.88rem', opacity: aiIncludeImages ? 1 : 0.72 }}
+                          onClick={() => {
+                    playToggle();
+                    setAiIncludeImages((prev) => !prev);
+                  }}
+                          whileHover={{ scale: 1.015 }}
+                          whileTap={{ scale: 0.97 }}
+                        >
+                          {aiIncludeImages ? '✓ ' : ''}🖼️ Include Images
+                        </motion.button>
+                      </div>
+
                       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 140px), 1fr))', gap: 10, marginBottom: (isCustomAiCount || aiTimePicker.isCustom) ? 10 : 16 }}>
                         <div style={{ minWidth: 0 }}>
                           <label style={{ display: 'block', marginBottom: 6, fontWeight: 700, fontSize: '0.85rem' }}>Questions</label>
@@ -1760,7 +2188,7 @@ function LobbyScreen({ socket, room, pin, playerId, setScreen }) {
                             value={isCustomAiCount ? 'custom' : aiCount}
                             ariaLabel="Questions count"
                             options={[
-                              ...[5, 10, 15, 20, 25].map((n) => ({ value: n, label: `${n} questions` })),
+                              ...[5, 10, 15, 20, 25, 30].map((n) => ({ value: n, label: `${n} questions` })),
                               { value: 'custom', label: '✏️ Custom...' }
                             ]}
                             onChange={(e) => {
@@ -1821,21 +2249,21 @@ function LobbyScreen({ socket, room, pin, playerId, setScreen }) {
                           >
                             {isCustomAiCount && (
                               <div style={{ minWidth: 0 }}>
-                                <label style={{ display: 'block', marginBottom: 6, fontWeight: 700, fontSize: '0.85rem' }}>Custom Questions (1–25)</label>
+                                <label style={{ display: 'block', marginBottom: 6, fontWeight: 700, fontSize: '0.85rem' }}>Custom Questions (1–30)</label>
                                 <input
                                   type="number"
                                   min="1"
-                                  max="25"
+                                  max="30"
                                   className="input"
                                   value={customAiCountInput}
                                   onChange={(e) => setCustomAiCountInput(e.target.value)}
                                   onBlur={() => {
-                                    const clamped = Math.min(25, Math.max(1, Math.round(Number(customAiCountInput)) || 10));
+                                    const clamped = Math.min(30, Math.max(1, Math.round(Number(customAiCountInput)) || 10));
                                     setCustomAiCountInput(String(clamped));
                                     setAiCount(clamped);
                                   }}
                                   style={{ width: '100%', minWidth: 0 }}
-                                  placeholder="1-25"
+                                  placeholder="1-30"
                                 />
                               </div>
                             )}
@@ -1853,13 +2281,17 @@ function LobbyScreen({ socket, room, pin, playerId, setScreen }) {
                         type="button"
                         className="btn btn-success"
                         onClick={handleGenerateAiQuiz}
-                        disabled={!aiTopic.trim() || aiGenerating}
-                        whileHover={!aiTopic.trim() || aiGenerating ? undefined : { scale: 1.02 }}
-                        whileTap={!aiTopic.trim() || aiGenerating ? undefined : { scale: 0.97 }}
+                        disabled={(!aiTopic.trim() && aiReferences.length === 0) || aiGenerating}
+                        whileHover={(!aiTopic.trim() && aiReferences.length === 0) || aiGenerating ? undefined : { scale: 1.02 }}
+                        whileTap={(!aiTopic.trim() && aiReferences.length === 0) || aiGenerating ? undefined : { scale: 0.97 }}
                         style={{ width: '100%', fontSize: '1.05rem' }}
                       >
                         {aiGenerating
-                          ? `⏳ Generating ${resolvedAiCount} questions...`
+                          ? (aiReferences.length > 0
+                              ? '⏳ Reading files & generating...'
+                              : aiIncludeImages
+                                ? '⏳ Generating & finding images...'
+                                : `⏳ Generating ${resolvedAiCount} questions...`)
                           : `✨ Generate ${resolvedAiCount} Questions`}
                       </motion.button>
 
@@ -1975,16 +2407,14 @@ function LobbyScreen({ socket, room, pin, playerId, setScreen }) {
                             }}
                             style={{ flex: '1 1 160px', minWidth: 0, margin: 0 }}
                           />
-                          <label className="btn btn-secondary" style={{ cursor: uploadingImage ? 'wait' : 'pointer', margin: 0, padding: '9px 14px', fontSize: '0.88rem', whiteSpace: 'nowrap' }}>
-                            {uploadingImage ? '⏳ Uploading...' : '📁 Upload'}
-                            <input
-                              type="file"
-                              accept="image/jpeg,image/png,image/webp,image/gif"
-                              style={{ display: 'none' }}
-                              disabled={uploadingImage}
-                              onChange={handleImageUpload}
-                            />
-                          </label>
+                          <button
+                            type="button"
+                            className="btn btn-secondary"
+                            style={{ margin: 0, padding: '9px 14px', fontSize: '0.88rem', whiteSpace: 'nowrap' }}
+                            onClick={openEditorImagePicker}
+                          >
+                            {newQuestion.imageUrl ? '🔄 Swap / Upload' : '🖼️ Search / Upload'}
+                          </button>
                           {newQuestion.imageUrl && (
                             <button
                               type="button"
@@ -2292,10 +2722,10 @@ function LobbyScreen({ socket, room, pin, playerId, setScreen }) {
                           type="button"
                           className="btn btn-primary"
                           onClick={addQuestion}
-                          disabled={uploadingImage || (importingImageUrl && !imageLoaded)}
+                          disabled={importingImageUrl && !imageLoaded}
                           style={{ flex: 1 }}
-                          whileHover={uploadingImage || (importingImageUrl && !imageLoaded) ? undefined : { scale: 1.02 }}
-                          whileTap={uploadingImage || (importingImageUrl && !imageLoaded) ? undefined : { scale: 0.97 }}
+                          whileHover={importingImageUrl && !imageLoaded ? undefined : { scale: 1.02 }}
+                          whileTap={importingImageUrl && !imageLoaded ? undefined : { scale: 0.97 }}
                         >
                           {importingImageUrl && !imageLoaded
                             ? '⏳ Importing Image...'
@@ -2307,7 +2737,11 @@ function LobbyScreen({ socket, room, pin, playerId, setScreen }) {
                           <motion.button
                             type="button"
                             className="btn btn-secondary"
-                            onClick={resetManualEditor}
+                            onClick={() => {
+                              const returnIdx = editingIndex;
+                              resetManualEditor();
+                              scrollBackToQuestion(returnIdx);
+                            }}
                             whileHover={{ scale: 1.02 }}
                             whileTap={{ scale: 0.97 }}
                           >
@@ -2541,10 +2975,13 @@ function LobbyScreen({ socket, room, pin, playerId, setScreen }) {
                             total={questions.length}
                             meta={meta}
                             isEditing={editingIndex === i}
+                            isJustSaved={highlightedQuestionIdx === i}
                             isConfirmingDelete={confirmDeleteQuestionKey === qKey}
                             onEdit={editQuestion}
                             onRemove={removeQuestion}
                             onDragEnd={handleDragEnd}
+                            onOpenImagePicker={openImagePicker}
+                            onClearImage={clearQuestionImage}
                           />
                         );
                       })}
@@ -2568,7 +3005,7 @@ function LobbyScreen({ socket, room, pin, playerId, setScreen }) {
                         <button type="submit" className="btn btn-success" disabled={!savePackName.trim() || savingPack} style={{ padding: '8px 16px', fontSize: '0.88rem' }}>
                           {savingPack ? 'Saving...' : '💾 Save'}
                         </button>
-                        <button type="button" className="btn btn-secondary" onClick={() => setShowSavePack(false)} style={{ padding: '8px 14px', fontSize: '0.88rem' }}>
+                        <button type="button" className="btn btn-secondary" onClick={() => { playCancel(); setShowSavePack(false); }} style={{ padding: '8px 14px', fontSize: '0.88rem' }}>
                           Cancel
                         </button>
                       </form>
@@ -2585,7 +3022,10 @@ function LobbyScreen({ socket, room, pin, playerId, setScreen }) {
                         <button
                           type="button"
                           className="btn btn-secondary"
-                          onClick={() => downloadJsonPack(room?.gameName || 'finnival-pack', questions)}
+                          onClick={() => {
+                            playUiClick();
+                            downloadJsonPack(room?.gameName || 'finnival-pack', questions);
+                          }}
                           style={{ flex: '1 1 160px' }}
                         >
                           📤 Export (.json)
@@ -2628,6 +3068,174 @@ function LobbyScreen({ socket, room, pin, playerId, setScreen }) {
           </div>
         )}
       </div>
+
+      <AnimatePresence>
+        {imagePickerTarget !== null && (
+          <motion.div
+            key="image-picker-overlay"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={closeImagePicker}
+            style={{
+              position: 'fixed',
+              inset: 0,
+              background: 'rgba(26, 16, 60, 0.72)',
+              backdropFilter: 'blur(6px)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: 16,
+              zIndex: 9999
+            }}
+          >
+            <motion.div
+              className="card"
+              initial={{ opacity: 0, scale: 0.92, y: 18 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.94, y: 12 }}
+              transition={{ type: 'spring', stiffness: 360, damping: 26 }}
+              onClick={(e) => e.stopPropagation()}
+              style={{ width: '100%', maxWidth: 560, maxHeight: '85vh', overflowY: 'auto', padding: 20 }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginBottom: 12 }}>
+                <h3 style={{ margin: 0, fontSize: '1.15rem' }}>
+                  {imagePickerTarget.mode === 'editor'
+                    ? (editingIndex !== null ? `🖼️ Pick Image for Q${editingIndex + 1}` : '🖼️ Pick Question Image')
+                    : `🖼️ Pick Image for Q${imagePickerTarget.index + 1}`}
+                </h3>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  style={{ padding: '4px 10px', fontSize: '0.88rem' }}
+                  onClick={closeImagePicker}
+                >
+                  ✕
+                </button>
+              </div>
+
+              <div style={{ marginBottom: 12 }}>
+                <input
+                  ref={imagePickerFileRef}
+                  type="file"
+                  accept="image/*"
+                  style={{ display: 'none' }}
+                  onChange={handlePickerFileUpload}
+                />
+                <button
+                  type="button"
+                  className="btn btn-success"
+                  disabled={imagePickerUploading}
+                  onClick={() => imagePickerFileRef.current?.click()}
+                  style={{ width: '100%', padding: '10px 14px', fontSize: '0.94rem' }}
+                >
+                  {imagePickerUploading ? '⏳ Uploading image...' : '📁 Upload from Device'}
+                </button>
+              </div>
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  searchPickerImages(imagePickerQuery);
+                }}
+                style={{ display: 'flex', gap: 8, marginBottom: 14, flexWrap: 'wrap' }}
+              >
+                <input
+                  type="text"
+                  className="input"
+                  placeholder="Or search images (e.g. number eight, Eiffel Tower)..."
+                  value={imagePickerQuery}
+                  onChange={(e) => setImagePickerQuery(e.target.value)}
+                  style={{ flex: '1 1 200px', minWidth: 0, margin: 0 }}
+                />
+                <button
+                  type="submit"
+                  className="btn btn-primary"
+                  disabled={!imagePickerQuery.trim() || imagePickerLoading}
+                  style={{ padding: '10px 16px' }}
+                >
+                  {imagePickerLoading ? '⏳' : '🔍 Search'}
+                </button>
+              </form>
+
+              {imagePickerError && (
+                <div style={{ marginBottom: 12, padding: 10, borderRadius: 8, background: 'rgba(229,72,77,0.12)', color: 'var(--red)', fontWeight: 700, fontSize: '0.86rem' }}>
+                  {imagePickerError}
+                </div>
+              )}
+
+              {imagePickerLoading ? (
+                <div style={{ textAlign: 'center', padding: '28px 12px', color: 'var(--muted)', fontWeight: 700 }}>
+                  ⏳ Searching photos...
+                </div>
+              ) : imagePickerResults.length === 0 ? (
+                <div style={{ textAlign: 'center', padding: '24px 12px', color: 'var(--muted)', fontWeight: 700, fontSize: '0.92rem' }}>
+                  No clean photos found — try simpler keywords.
+                </div>
+              ) : (
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 10 }}>
+                  {imagePickerResults.map((img) => (
+                    <motion.button
+                      key={img.url}
+                      type="button"
+                      onClick={() => applyPickedImage(img.url)}
+                      whileHover={{ scale: 1.04 }}
+                      whileTap={{ scale: 0.96 }}
+                      style={{
+                        padding: 0,
+                        border: '2.5px solid var(--indigo-deep)',
+                        borderRadius: 10,
+                        overflow: 'hidden',
+                        background: 'var(--cream)',
+                        cursor: 'pointer',
+                        aspectRatio: '4 / 3',
+                        display: 'block'
+                      }}
+                    >
+                      <img
+                        src={img.url}
+                        alt=""
+                        referrerPolicy="no-referrer"
+                        style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+                      />
+                    </motion.button>
+                  ))}
+                </div>
+              )}
+
+              {(imagePickerTarget.mode === 'editor'
+                ? Boolean(newQuestion.imageUrl)
+                : Boolean(questions[imagePickerTarget.index]?.imageUrl || questions[imagePickerTarget.index]?.image)
+              ) && (
+                <div style={{ marginTop: 14, display: 'flex', justifyContent: 'flex-end' }}>
+                  <button
+                    type="button"
+                    className="btn btn-danger"
+                    style={{ padding: '8px 14px', fontSize: '0.86rem' }}
+                    onClick={() => {
+                      if (imagePickerTarget.mode === 'editor') {
+                        clearPendingImageImport();
+                        failedImportUrlsRef.current.clear();
+                        browserImgStatusRef.current = 'idle';
+                        setNewQuestion((prev) => ({ ...prev, imageUrl: '' }));
+                        setImageLoaded(false);
+                        setImportingImageUrl(false);
+                        setImageError(false);
+                        setImageUploadError(null);
+                      } else {
+                        clearQuestionImage(imagePickerTarget.index);
+                      }
+                      closeImagePicker();
+                    }}
+                  >
+                    Remove Current Image
+                  </button>
+                </div>
+              )}
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

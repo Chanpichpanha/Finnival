@@ -1,12 +1,15 @@
-import React, { useState, useEffect } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import React, { useState, useEffect, useRef } from 'react';
+import { motion } from 'framer-motion';
+import PlayerAvatar from './PlayerAvatar';
+import { getPowerMascot } from '../utils/avatars';
+import { playSelect, playPairConnect, playGameStart, playTick, playWrong } from '../utils/sound';
 
 const POWERS = [
-  { id: 'blind', name: 'Blackout', icon: '🌑', desc: 'Blind every other player for 10 seconds.' },
-  { id: 'steal', name: 'Heist', icon: '🪝', desc: 'Steal 50% of one rival\'s points this round if they guess right.' },
-  { id: 'hint', name: 'Oracle', icon: '🔮', desc: 'Eliminate two wrong answers this round.' },
-  { id: 'freeze', name: 'Deep Freeze', icon: '❄️', desc: 'Lock one rival out for 10 seconds.' },
-  { id: 'scramble', name: 'Scramble', icon: '🌀', desc: 'Shuffle answer colors for everyone else.' }
+  { id: 'blind', name: 'Blackout', desc: 'Black out every rival’s screen for 10 seconds.' },
+  { id: 'steal', name: 'Heist', desc: 'Target a rival to steal 50% of their round points if they answer right.' },
+  { id: 'hint', name: 'Oracle', desc: 'Cut 2 wrong choices, reveal word clues, narrow slider range, or auto-link 1 match pair.' },
+  { id: 'freeze', name: 'Deep Freeze', desc: 'Freeze one rival from answering for 10 seconds.' },
+  { id: 'scramble', name: 'Scramble', desc: 'Disrupt rivals for 10s: shuffle choices, hide typing, hide slider numbers, or fog match cards.' }
 ];
 
 const POWER_SELECT_DURATION_MS = 120000;
@@ -42,6 +45,14 @@ function PowerSelectScreen({ socket, room, pin, playerId }) {
 
   const [confirmError, setConfirmError] = useState(null);
   const [confirming, setConfirming] = useState(false);
+  const lastTickRef = useRef(null);
+
+  useEffect(() => {
+    if (timeLeft > 0 && timeLeft <= 5 && !confirmed && lastTickRef.current !== timeLeft) {
+      lastTickRef.current = timeLeft;
+      playTick(timeLeft <= 3);
+    }
+  }, [timeLeft, confirmed]);
 
   const confirmPower = () => {
     if (!selected || confirmed || confirming) return;
@@ -49,13 +60,17 @@ function PowerSelectScreen({ socket, room, pin, playerId }) {
     setConfirmError(null);
     socket.emit('choosePower', { power: selected }, (res) => {
       setConfirming(false);
-      if (!res?.ok) {
+      if (res?.ok) {
+        playPairConnect();
+      } else {
+        playWrong();
         setConfirmError(res?.message || 'Could not lock in your power. Please try again.');
       }
     });
   };
 
   const forceStart = () => {
+    playGameStart();
     socket.emit('forceStartFromPowerSelect');
   };
 
@@ -89,9 +104,11 @@ function PowerSelectScreen({ socket, room, pin, playerId }) {
                   minWidth: 120
                 }}
               >
-                <div style={{ fontSize: '1.5rem' }}>{p.avatar}</div>
+                <div style={{ marginBottom: 6 }}>
+                  <PlayerAvatar avatar={p.avatar} name={p.name} size={40} />
+                </div>
                 <div>{p.name}</div>
-                <div style={{ fontSize: '0.8rem' }}>{p.powerChosen ? '✅ Ready' : '⏳ Picking...'}</div>
+                <div style={{ fontSize: '0.8rem' }}>{p.powerChosen ? 'Ready' : 'Picking...'}</div>
               </motion.div>
             ))}
           </div>
@@ -137,7 +154,10 @@ function PowerSelectScreen({ socket, room, pin, playerId }) {
                 <motion.div
                   key={p.id}
                   className={`power-card ${selected === p.id ? 'selected' : ''}`}
-                  onClick={() => setSelected(p.id)}
+                  onClick={() => {
+                    playSelect();
+                    setSelected(p.id);
+                  }}
                   initial={{ opacity: 0, y: 20 }}
                   animate={{
                     opacity: 1,
@@ -149,8 +169,13 @@ function PowerSelectScreen({ socket, room, pin, playerId }) {
                   whileHover={{ scale: 1.06, rotate: 1.5, y: -6 }}
                   whileTap={{ scale: 0.95, rotate: -1 }}
                 >
-                  <div className="power-icon">{p.icon}</div>
+                  <div className="power-icon" style={{ display: 'flex', justifyContent: 'center', marginBottom: 12 }}>
+                    <PlayerAvatar avatar={getPowerMascot(p.id).id} name={getPowerMascot(p.id).name} size={76} borderWidth={3} />
+                  </div>
                   <h3>{p.name}</h3>
+                  <div style={{ fontSize: '0.75rem', fontWeight: 800, color: getPowerMascot(p.id).accent, marginBottom: 4, textTransform: 'uppercase', letterSpacing: 0.6 }}>
+                    {getPowerMascot(p.id).name}
+                  </div>
                   <p style={{ fontSize: '0.9rem', color: 'var(--muted)' }}>{p.desc}</p>
                 </motion.div>
               ))}

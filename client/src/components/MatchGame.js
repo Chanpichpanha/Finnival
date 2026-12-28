@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { motion } from 'framer-motion';
+import { playSelect, playPairConnect, playToggle } from '../utils/sound';
 
 export default function MatchGame({ question, submitAnswer, answered, isFrozen, isReveal, isPaused, isScrambled, oraclePair, scrambleTrigger, onMatchesChange }) {
     
@@ -12,9 +13,16 @@ export default function MatchGame({ question, submitAnswer, answered, isFrozen, 
     const [activeDragTarget, setActiveDragTarget] = useState(null); // leftIndex being dragged
     const [pointerPos, setPointerPos] = useState(null); // {x, y} for dragging line
     const [peekedRightIdx, setPeekedRightIdx] = useState(null); // Shell game: single peeked card index
+    const [, setResizeTick] = useState(0);
     const containerRef = useRef(null);
     const leftRefs = useRef([]);
     const rightRefs = useRef([]);
+
+    useEffect(() => {
+        const onResize = () => setResizeTick((n) => n + 1);
+        window.addEventListener('resize', onResize);
+        return () => window.removeEventListener('resize', onResize);
+    }, []);
     
     const [lockedLefts, setLockedLefts] = useState(new Set());
     const isComplete = Object.keys(matches).length === (question.pairs?.length || 0);
@@ -134,6 +142,7 @@ export default function MatchGame({ question, submitAnswer, answered, isFrozen, 
                 const rightIdx = parseInt(rightBtn.getAttribute('data-right-idx'), 10);
                 const isMatched = Object.values(matchesRef.current || {}).includes(rightIdx);
                 if (!isMatched) {
+                    playPairConnect();
                     setMatches(prev => {
                         const newMatches = { ...prev };
                         Object.keys(newMatches).forEach(key => {
@@ -162,6 +171,7 @@ export default function MatchGame({ question, submitAnswer, answered, isFrozen, 
 
     const handlePointerDown = (e, leftIdx) => {
         if (answered || isFrozen || isReveal || isPaused || lockedLefts.has(leftIdx)) return;
+        playSelect();
         e.target.setPointerCapture(e.pointerId);
         setActiveDragTarget(leftIdx);
         setPointerPos({ x: e.clientX, y: e.clientY });
@@ -175,12 +185,14 @@ export default function MatchGame({ question, submitAnswer, answered, isFrozen, 
 
         // In Scramble fog, first tap peeks the card if not already peeked (does NOT connect yet)
         if (isScrambled && !isReveal && peekedRightIdx !== rightIdx) {
+            playToggle();
             setPeekedRightIdx(rightIdx);
             return;
         }
 
         // Second tap on already-peeked card (or when not scrambled), connect if left card is active
         if (activeDragTarget !== null) {
+            playPairConnect();
             const newMatches = { ...matches };
             Object.keys(newMatches).forEach(key => {
                 if (newMatches[key] === rightIdx) delete newMatches[key];
@@ -205,9 +217,9 @@ export default function MatchGame({ question, submitAnswer, answered, isFrozen, 
                 lines.push({
                     leftIdx,
                     rightIdx,
-                    x1: lRect.right - containerRect.left - 15,
+                    x1: lRect.right - containerRect.left - 4,
                     y1: lRect.top + lRect.height / 2 - containerRect.top,
-                    x2: rRect.left - containerRect.left + 15,
+                    x2: rRect.left - containerRect.left + 4,
                     y2: rRect.top + rRect.height / 2 - containerRect.top
                 });
             }
@@ -230,7 +242,7 @@ export default function MatchGame({ question, submitAnswer, answered, isFrozen, 
             const lRect = leftEl.getBoundingClientRect();
             const containerRect = containerRef.current.getBoundingClientRect();
             dragLine = {
-                x1: lRect.right - containerRect.left - 15,
+                x1: lRect.right - containerRect.left - 4,
                 y1: lRect.top + lRect.height / 2 - containerRect.top,
                 x2: pointerPos.x - containerRect.left,
                 y2: pointerPos.y - containerRect.top
@@ -239,8 +251,8 @@ export default function MatchGame({ question, submitAnswer, answered, isFrozen, 
     }
 
     return (
-        <div style={{ padding: 16, background: 'rgba(42,33,66,0.45)', borderRadius: 12 }}>
-            <h3 style={{ color: 'white', textAlign: 'center', marginBottom: 16 }}>Connect the pairs (Drag or Click)</h3>
+        <div className="match-game-box">
+            <h3 className="match-game-heading">Connect the pairs (Drag or Click)</h3>
             {isScrambled && !isReveal && (
                 <div style={{ 
                     marginBottom: 16, 
@@ -257,7 +269,7 @@ export default function MatchGame({ question, submitAnswer, answered, isFrozen, 
                 </div>
             )}
             
-            <div ref={containerRef} style={{ display: 'flex', gap: 60, justifyContent: 'center', position: 'relative', touchAction: 'none' }} >
+            <div ref={containerRef} className="match-columns">
                 {/* SVG Overlay for Lines */}
                 <svg style={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', pointerEvents: 'none', zIndex: 1, overflow: 'visible' }}>
                     {lines.map((l, i) => {
@@ -304,22 +316,21 @@ export default function MatchGame({ question, submitAnswer, answered, isFrozen, 
                     )}
                 </svg>
 
-                <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 16, zIndex: 2, position: 'relative' }}>
+                <div className="match-col">
                     {question.pairs?.map((p, i) => (
                         <button 
                             key={`left-${i}`}
                             ref={el => leftRefs.current[i] = el}
-                            className="btn"
+                            className="btn match-card-btn"
                             onPointerDown={(e) => handlePointerDown(e, i)}
                             onDragStart={(e) => e.preventDefault()}
                             draggable={false}
                             onClick={() => {
                                 if (answered || isFrozen || isReveal || isPaused || lockedLefts.has(i)) return;
+                                playSelect();
                                 setActiveDragTarget(activeDragTarget === i ? null : i); // Toggle click
                             }}
                             style={{ 
-                                padding: 16, 
-                                fontSize: '1.1rem', 
                                 background: matches[i] !== undefined || activeDragTarget === i ? '#423465' : 'linear-gradient(180deg, #9560AB 0%, var(--plum) 100%)',
                                 color: 'white',
                                 border: '3px solid var(--indigo-deep)',
@@ -334,7 +345,7 @@ export default function MatchGame({ question, submitAnswer, answered, isFrozen, 
                     ))}
                 </div>
                 
-                <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 16, zIndex: 2, position: 'relative' }}>
+                <div className="match-col">
                     {matchOrder.map((realIndex) => {
                         const p = question.pairs[realIndex];
                         const isMatched = Object.values(matches).includes(realIndex);
@@ -360,7 +371,7 @@ export default function MatchGame({ question, submitAnswer, answered, isFrozen, 
                                 key={`right-${realIndex}`}
                                 layout
                                 ref={el => rightRefs.current[realIndex] = el}
-                                className="btn match-right-btn"
+                                className="btn match-card-btn match-right-btn"
                                 data-index={realIndex}
                                 data-right-idx={realIndex}
                                 onClick={() => handleRightClick(realIndex)}
@@ -368,8 +379,6 @@ export default function MatchGame({ question, submitAnswer, answered, isFrozen, 
                                 draggable={false}
                                 transition={{ layout: { type: 'spring', damping: 22, stiffness: 280 } }}
                                 style={{ 
-                                    padding: 16, 
-                                    fontSize: '1.1rem', 
                                     background: cardBg,
                                     color: isFogged ? '#B8A4D9' : 'white',
                                     letterSpacing: isFogged ? '3px' : 'normal',

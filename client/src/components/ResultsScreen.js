@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { motion } from 'framer-motion';
-import { playPodium } from '../utils/sound';
+import { playPodium, playGameStart } from '../utils/sound';
+import PlayerAvatar from './PlayerAvatar';
 
 const CONFETTI_COLORS = ['#FFAF50', '#ED743F', '#824C97', '#3DBE8B', '#5B8FD9', '#FFF6EC'];
 
@@ -63,6 +64,7 @@ function ResultsScreen({ socket, gameState, room, playerId, pin, setScreen }) {
   const isHost = Boolean(room?.host?.id && playerId && room.host.id === playerId);
 
   const playAgain = () => {
+    playGameStart();
     socket.emit('playAgain');
     setScreen('lobby');
   };
@@ -112,7 +114,10 @@ function ResultsScreen({ socket, gameState, room, playerId, pin, setScreen }) {
               >
                 {i === 0 ? '🥇' : i === 1 ? '🥈' : '🥉'}
               </motion.div>
-              <div style={{ fontWeight: 800, color: 'white', letterSpacing: '1px', WebkitTextStroke: '2px var(--indigo-deep)', paintOrder: 'stroke fill' }}>{p.avatar} {p.name}</div>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 12, margin: '6px 0', fontWeight: 800, color: 'white', letterSpacing: '1px', WebkitTextStroke: '2px var(--indigo-deep)', paintOrder: 'stroke fill' }}>
+                <PlayerAvatar avatar={p.avatar} name={p.name} size={54} borderWidth={3} />
+                <span>{p.name}</span>
+              </div>
               <div style={{ fontSize: '1.4rem', fontWeight: 800, color: 'white', letterSpacing: '1px', WebkitTextStroke: '2px var(--indigo-deep)', paintOrder: 'stroke fill' }}><AnimatedScore value={p.score} /> pts</div>
             </motion.div>
           ))}
@@ -136,7 +141,12 @@ function ResultsScreen({ socket, gameState, room, playerId, pin, setScreen }) {
                 transition={{ delay: 0.4 + i * 0.05 }}
               >
                 <td>{p.rank}</td>
-                <td>{p.avatar} {p.name}</td>
+                <td>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                    <PlayerAvatar avatar={p.avatar} name={p.name} size={28} borderWidth={2} />
+                    <span>{p.name}</span>
+                  </span>
+                </td>
                 <td style={{ fontWeight: 700 }}>{p.score}</td>
               </motion.tr>
             ))}

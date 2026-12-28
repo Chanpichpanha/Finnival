@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
+import { playToggle, playSelect } from '../utils/sound';
 
 /**
  * Animated party-game custom select dropdown replacing native OS <select> menus.
@@ -74,6 +75,7 @@ function CartoonSelect({
 
   const selectOption = (opt) => {
     if (!opt || disabled) return;
+    playSelect();
     setIsOpen(false);
     if (onChange) {
       onChange({ target: { value: opt.value } }, opt);
@@ -170,7 +172,11 @@ function CartoonSelect({
         aria-label={ariaLabel}
         className={`cartoon-select-trigger${isOpen ? ' is-open' : ''}`}
         style={triggerStyle}
-        onClick={() => !disabled && setIsOpen((prev) => !prev)}
+        onClick={() => {
+          if (disabled) return;
+          playToggle();
+          setIsOpen((prev) => !prev);
+        }}
         onKeyDown={handleKeyDown}
         whileTap={disabled ? undefined : { scale: 0.985 }}
       >
