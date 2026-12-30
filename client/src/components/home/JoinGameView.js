@@ -93,7 +93,7 @@ function JoinGameView({
           transition={{ duration: 0.35 }}
         >
           <div className="fn-join-peek-wrap fn-anim-bob-slow">
-            <img src="/mascots/join-peek.jpg" alt="Kouprey and Chhmar peeking over the PIN keypad" />
+            <img src="/mascots/join-peek.jpg" alt="Kouprey and Chhmar peeking over the PIN keypad" width={760} height={428} decoding="async" />
           </div>
 
           <div className="fn-pin-machine">
@@ -200,7 +200,7 @@ function JoinGameView({
                     whileTap={{ scale: 0.92 }}
                     title={`${m.name} (${m.khmer}) — ${m.role}`}
                   >
-                    <img src={m.image} alt={m.name} />
+                    <img src={m.image} alt={m.name} width={64} height={64} decoding="async" />
                     <span>{m.name}</span>
                   </motion.button>
                 );

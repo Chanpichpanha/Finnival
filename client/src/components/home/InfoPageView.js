@@ -48,7 +48,7 @@ function InfoPageView({ page, onBack }) {
         >
           <div className="fn-info-head">
             <div className="fn-info-mascot fn-anim-float">
-              <img src={mascot} alt="" />
+              <img src={mascot} alt="" width={72} height={72} decoding="async" />
             </div>
             <div>
               <div className="fn-tag-pill" style={{ marginBottom: 8 }}>

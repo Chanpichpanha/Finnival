@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { motion } from 'framer-motion';
 import {
   Sparkles,
@@ -73,15 +73,15 @@ function FeaturePreviewCard({ kind }) {
     <div className="fn-preview-card fn-preview-podium">
       <div className="fn-mini-podium">
         <div className="fn-podium-col col-2">
-          <img src="/avatars/naga.jpg" alt="Neak" />
+          <img src="/avatars/naga.jpg" alt="Neak" width={54} height={54} decoding="async" />
           <div className="fn-podium-bar">2</div>
         </div>
         <div className="fn-podium-col col-1">
-          <img src="/avatars/hanuman.jpg" alt="Hanuman" />
+          <img src="/avatars/hanuman.jpg" alt="Hanuman" width={64} height={64} decoding="async" />
           <div className="fn-podium-bar">1</div>
         </div>
         <div className="fn-podium-col col-3">
-          <img src="/avatars/apsara.jpg" alt="Apsara" />
+          <img src="/avatars/apsara.jpg" alt="Apsara" width={54} height={54} decoding="async" />
           <div className="fn-podium-bar">3</div>
         </div>
       </div>
@@ -90,6 +90,31 @@ function FeaturePreviewCard({ kind }) {
 }
 
 function LandingView({ onNavigate, onSelectMascotJoin, onScrollToSection }) {
+  const [heroAnimReady, setHeroAnimReady] = useState(false);
+  const [loadFooterAnim, setLoadFooterAnim] = useState(false);
+  const [footerAnimReady, setFooterAnimReady] = useState(false);
+  const footerBannerRef = useRef(null);
+
+  useEffect(() => {
+    if (loadFooterAnim) return undefined;
+    const node = footerBannerRef.current;
+    if (!node || typeof IntersectionObserver === 'undefined') {
+      setLoadFooterAnim(true);
+      return undefined;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setLoadFooterAnim(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: '450px 0px' }
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [loadFooterAnim]);
+
   return (
     <div className="fn-landing">
       {/* HERO */}
@@ -150,11 +175,29 @@ function LandingView({ onNavigate, onSelectMascotJoin, onScrollToSection }) {
               aria-label="Chhmar the Finnival lantern cat mascot"
             >
               <span className="fn-hero-chhmar-glow" aria-hidden="true" />
-              <img
-                src="/mascots/chhmar-hero.webp"
-                alt="Chhmar waving with a glowing lantern"
-                className="fn-hero-chhmar-img"
-              />
+              <span className="fn-hero-chhmar-stage">
+                <img
+                  src="/mascots/chhmar-hero-poster.webp"
+                  alt="Chhmar waving with a glowing lantern"
+                  width={440}
+                  height={440}
+                  fetchPriority="high"
+                  decoding="async"
+                  className="fn-hero-chhmar-img"
+                  style={{ opacity: heroAnimReady ? 0 : 1 }}
+                />
+                <img
+                  src="/mascots/chhmar-hero.webp"
+                  alt=""
+                  aria-hidden="true"
+                  width={440}
+                  height={440}
+                  decoding="async"
+                  onLoad={() => setHeroAnimReady(true)}
+                  className="fn-hero-chhmar-img fn-hero-chhmar-anim"
+                  style={{ opacity: heroAnimReady ? 1 : 0 }}
+                />
+              </span>
             </motion.button>
           </motion.div>
         </div>
@@ -189,7 +232,7 @@ function LandingView({ onNavigate, onSelectMascotJoin, onScrollToSection }) {
                 }}
               >
                 <div className="fn-power-card-top">
-                  <img src={m.image} alt={m.name} className="fn-power-card-img" />
+                  <img src={m.image} alt={m.name} width={82} height={82} loading="lazy" decoding="async" className="fn-power-card-img" />
                 </div>
                 <div className="fn-power-card-body">
                   <div className="fn-power-card-name">{m.powerName}</div>
@@ -265,7 +308,7 @@ function LandingView({ onNavigate, onSelectMascotJoin, onScrollToSection }) {
                   onSelectMascotJoin(m.id);
                 }}
               >
-                <img src={m.image} alt={m.name} />
+                <img src={m.image} alt={m.name} width={86} height={86} loading="lazy" decoding="async" />
                 <div className="fn-mascot-name">{m.name}</div>
                 <div className="fn-mascot-khmer">{m.khmer}</div>
               </motion.button>
@@ -308,8 +351,27 @@ function LandingView({ onNavigate, onSelectMascotJoin, onScrollToSection }) {
       </section>
 
       {/* PANORAMIC FULL CAST LINEUP */}
-      <div className="fn-squad-banner">
-        <img src="/mascots/footer-squad.webp" alt="All eight Finnival folklore mascots cheering together" />
+      <div className="fn-squad-banner" ref={footerBannerRef}>
+        <img
+          src="/mascots/footer-squad-poster.webp"
+          alt="All eight Finnival folklore mascots cheering together"
+          width={800}
+          height={414}
+          loading="lazy"
+          decoding="async"
+          style={{ display: footerAnimReady ? 'none' : 'block' }}
+        />
+        {loadFooterAnim && (
+          <img
+            src="/mascots/footer-squad.webp"
+            alt="All eight Finnival folklore mascots cheering together"
+            width={800}
+            height={414}
+            decoding="async"
+            onLoad={() => setFooterAnimReady(true)}
+            style={{ display: footerAnimReady ? 'block' : 'none' }}
+          />
+        )}
       </div>
 
       {/* FOOTER */}
@@ -317,7 +379,7 @@ function LandingView({ onNavigate, onSelectMascotJoin, onScrollToSection }) {
         <div className="fn-container fn-footer-grid">
           <div>
             <div className="fn-brand" style={{ marginBottom: 12 }}>
-              <img src="/logo.png" alt="" className="fn-brand-logo" />
+              <img src="/logo.png" alt="" width={42} height={42} decoding="async" className="fn-brand-logo" />
               <span className="fn-brand-word">FINNIVAL</span>
             </div>
             <p className="fn-footer-blurb">

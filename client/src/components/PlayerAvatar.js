@@ -13,6 +13,7 @@ function PlayerAvatar({ avatar, name = '', size = 40, borderWidth = 2.5, style =
         alt={name || meta.name}
         width={size}
         height={size}
+        decoding="async"
         onError={() => setImgError(true)}
         className={className}
         style={{

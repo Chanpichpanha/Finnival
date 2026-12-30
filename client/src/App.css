@@ -1291,6 +1291,15 @@
   z-index: 1;
 }
 
+.fn-hero-chhmar-stage {
+  position: relative;
+  display: block;
+  width: 100%;
+  max-width: 420px;
+  aspect-ratio: 1 / 1;
+  z-index: 2;
+}
+
 .fn-hero-chhmar-img {
   width: 100%;
   max-width: 420px;
@@ -1299,6 +1308,17 @@
   position: relative;
   z-index: 2;
   filter: drop-shadow(0 16px 28px rgba(18, 10, 38, 0.5));
+  transition: opacity 0.28s ease;
+}
+
+.fn-hero-chhmar-anim {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  margin: 0 auto;
+  pointer-events: none;
 }
 
 .fn-hero-art-frame {

@@ -13,7 +13,7 @@ import LandingView from './components/home/LandingView';
 import JoinGameView from './components/home/JoinGameView';
 import HostGameView from './components/home/HostGameView';
 import InfoPageView from './components/home/InfoPageView';
-import { DEFAULT_AVATAR_ID } from './utils/avatars';
+import { DEFAULT_AVATAR_ID, FOLKLORE_AVATARS } from './utils/avatars';
 import { preloadImages } from './utils/imageUrl';
 import {
   isMuted,
@@ -138,6 +138,19 @@ function App() {
     const onMuteChange = (e) => setLocalMuted(e.detail.muted);
     window.addEventListener('finnival_mute_change', onMuteChange);
     return () => window.removeEventListener('finnival_mute_change', onMuteChange);
+  }, []);
+
+  // Warm-preload compact folklore avatars and keypad art during idle time so sub-screens paint instantly
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      const urls = [...FOLKLORE_AVATARS.map((a) => a.image), '/mascots/join-peek.jpg'];
+      urls.forEach((src) => {
+        const img = new Image();
+        img.decoding = 'async';
+        img.src = src;
+      });
+    }, 250);
+    return () => clearTimeout(timer);
   }, []);
 
   useEffect(() => {
@@ -523,9 +536,9 @@ function App() {
         <motion.button
           type="button"
           onClick={() => {
+            playToggle();
             const next = toggleMute();
             setLocalMuted(next);
-            if (!next) playToggle();
           }}
           className="btn btn-secondary"
           initial={{ opacity: 0, y: -18, scale: 0.94 }}

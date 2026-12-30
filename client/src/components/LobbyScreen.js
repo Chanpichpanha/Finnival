@@ -1099,6 +1099,10 @@ function LobbyScreen({ socket, room, pin, playerId, setScreen }) {
 
   const handleGenerateAiQuiz = async () => {
     if ((!aiTopic.trim() && aiReferences.length === 0) || aiGenerating) return;
+    if (isCustomAiCount) {
+      setAiCount(resolvedAiCount);
+      setCustomAiCountInput(String(resolvedAiCount));
+    }
     setAiGenerating(true);
     setAiError(null);
     setAiResultMsg(null);
@@ -1418,6 +1422,7 @@ function LobbyScreen({ socket, room, pin, playerId, setScreen }) {
     if (!q) return;
     const qKey = getQuestionKey(q);
     if (confirmDeleteQuestionKey !== qKey) {
+      playToggle();
       setConfirmDeleteQuestionKey(qKey);
       setTimeout(() => setConfirmDeleteQuestionKey((prev) => (prev === qKey ? null : prev)), 3500);
       return;
@@ -2421,6 +2426,7 @@ function LobbyScreen({ socket, room, pin, playerId, setScreen }) {
                               className="btn btn-danger"
                               style={{ padding: '9px 12px', margin: 0, fontSize: '0.85rem' }}
                               onClick={() => {
+                                playCancel();
                                 clearPendingImageImport();
                                 failedImportUrlsRef.current.clear();
                                 browserImgStatusRef.current = 'idle';
@@ -2525,7 +2531,10 @@ function LobbyScreen({ socket, room, pin, playerId, setScreen }) {
                                   type="button"
                                   className="btn btn-secondary"
                                   style={{ padding: '4px 10px', fontSize: '0.82rem' }}
-                                  onClick={() => setNewQuestion({ ...newQuestion, options: [...newQuestion.options, ''] })}
+                                  onClick={() => {
+                                    playSelect();
+                                    setNewQuestion({ ...newQuestion, options: [...newQuestion.options, ''] });
+                                  }}
                                 >
                                   + Choice
                                 </button>
@@ -2535,6 +2544,7 @@ function LobbyScreen({ socket, room, pin, playerId, setScreen }) {
                                   style={{ padding: '4px 10px', fontSize: '0.82rem' }}
                                   disabled={newQuestion.options.length <= 2}
                                   onClick={() => {
+                                    playCancel();
                                     const nextOpts = newQuestion.options.slice(0, -1);
                                     setNewQuestion({
                                       ...newQuestion,
@@ -2658,7 +2668,10 @@ function LobbyScreen({ socket, room, pin, playerId, setScreen }) {
                                   type="button"
                                   className="btn btn-secondary"
                                   style={{ padding: '4px 10px', fontSize: '0.82rem' }}
-                                  onClick={() => setNewQuestion({ ...newQuestion, pairs: [...(newQuestion.pairs || []), { left: '', right: '' }] })}
+                                  onClick={() => {
+                                    playSelect();
+                                    setNewQuestion({ ...newQuestion, pairs: [...(newQuestion.pairs || []), { left: '', right: '' }] });
+                                  }}
                                 >
                                   + Pair
                                 </button>
@@ -2667,7 +2680,10 @@ function LobbyScreen({ socket, room, pin, playerId, setScreen }) {
                                   className="btn btn-danger"
                                   style={{ padding: '4px 10px', fontSize: '0.82rem' }}
                                   disabled={(newQuestion.pairs?.length || 0) <= 2}
-                                  onClick={() => setNewQuestion({ ...newQuestion, pairs: newQuestion.pairs.slice(0, -1) })}
+                                  onClick={() => {
+                                    playCancel();
+                                    setNewQuestion({ ...newQuestion, pairs: newQuestion.pairs.slice(0, -1) });
+                                  }}
                                 >
                                   - Remove
                                 </button>

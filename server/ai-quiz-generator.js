@@ -33,6 +33,36 @@ function initEnv() {
 const VALID_TYPES = ['classic', 'short_answer', 'slider', 'match'];
 const MAX_AI_QUESTIONS = 30;
 
+const DIFFICULTY_RUBRICS = {
+  easy: 'EASY — Foundational facts and core definitions. Use clearly distinct, non-tricky distractors for classic questions, common 1-2 word short_answer targets with generous acceptedAnswers, wide forgiving [min, max] slider ranges, and 3 straightforward match pairs.',
+  medium: 'MEDIUM — Applied understanding, cause-and-effect, specific mechanisms, classifications, and plausible same-domain distractors. Use moderate slider bounds, concise technical or exact short_answer terms, and 3-4 domain-related match pairs.',
+  hard: 'HARD — Deep mastery, multi-step reasoning, subtle distinctions, and realistic misconception traps. Use high-plausibility distractors, precise short_answer terms, tighter slider bounds, and 4 nuanced match pairs.',
+  mixed: 'MIXED — Balanced progression: roughly 35% Easy foundational, 40% Medium applied comprehension, and 25% Hard challenging distinctions.'
+};
+
+const META_LAYOUT_LEAK_RE = /\b(bottom\s+(?:row|right|left|corner)|top\s+(?:row|right|left|corner)|middle\s+row|(?:left|right|first|second|third|last)\s+(?:row|column)|neighbor\s+in\s+the\s+(?:grid|chart|list|table)|appears?\s+in\s+the\s+(?:list|grid|chart)\s+near|(?:in|to|from|on)\s+the\s+(?:uploaded|attached|provided)\s+(?:image|photo|picture|screenshot|chart|grid|poster)|how\s+many\s+\w+\s+are\s+(?:listed|shown|pictured)\s+in\s+the\s+(?:row|column|grid|chart|poster|list)|on\s+slide\s+#?\d+)\b/i;
+
+const IDENTIFY_VISUAL_RE = /\b(shown|pictured|depicted|in this (?:image|photo|picture)|identify this)\b/i;
+
+function isMetaLayoutReferenceLeak(text) {
+  return META_LAYOUT_LEAK_RE.test(String(text || ''));
+}
+
+function normalizeMatchPhrase(str) {
+  return String(str || '').trim().toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+}
+
+function shouldStripSpoilerImageQuery({ text, imageQuery, requiresImage, answerText }) {
+  if (!imageQuery || requiresImage) return false;
+  const normAns = normalizeMatchPhrase(answerText);
+  const normQuery = normalizeMatchPhrase(imageQuery);
+  const normText = normalizeMatchPhrase(text);
+  if (!normAns || normAns.length < 3) return false;
+  const queryRevealsAnswer = normQuery === normAns || normQuery.includes(normAns) || normAns.includes(normQuery);
+  const textMentionsAnswer = normText.includes(normAns);
+  return queryRevealsAnswer && !textMentionsAnswer;
+}
+
 function extractJsonText(rawText) {
   let cleaned = String(rawText || '').trim();
   cleaned = cleaned.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
@@ -157,6 +187,7 @@ function validateAndNormalizeAiOutput(rawContent, defaultTimeLimit = 20, { inclu
     if (!q || typeof q !== 'object') return;
     const text = String(q.text ?? q.question ?? q.prompt ?? '').trim().slice(0, 200);
     if (!text) return;
+    if (isMetaLayoutReferenceLeak(text)) return;
 
     const rawType = String(q.type || '').trim().toLowerCase();
     let type = VALID_TYPES.includes(rawType) ? rawType : 'classic';
@@ -168,9 +199,14 @@ function validateAndNormalizeAiOutput(rawContent, defaultTimeLimit = 20, { inclu
     }
 
     const timeLimit = Math.max(5, Math.round(Number(q.timeLimit ?? q.time_limit ?? defaultTimeLimit)) || 20);
-    const imageQuery = includeImages
+    const rawImageMode = String(q.imageMode ?? q.image_mode ?? '').trim().toLowerCase();
+    const rawImageQuery = includeImages
       ? (String(q.imageQuery ?? q.image_query ?? '').trim().slice(0, 80) || null)
       : null;
+    const requiresImage = rawImageMode === 'identify' || IDENTIFY_VISUAL_RE.test(text);
+    // Drop visually-dependent questions immediately if images are disabled or no query was provided
+    if (requiresImage && (!includeImages || !rawImageQuery)) return;
+    let imageQuery = rawImageQuery;
 
     if (type === 'classic') {
       const opts = Array.isArray(q.options)
@@ -178,6 +214,9 @@ function validateAndNormalizeAiOutput(rawContent, defaultTimeLimit = 20, { inclu
         : [];
       if (opts.length < 2) return;
       const correctAnswer = resolveClassicCorrectIndex(q, opts);
+      if (shouldStripSpoilerImageQuery({ text, imageQuery, requiresImage, answerText: opts[correctAnswer] })) {
+        imageQuery = null;
+      }
       normalized.push({
         type: 'classic',
         text,
@@ -191,7 +230,8 @@ function validateAndNormalizeAiOutput(rawContent, defaultTimeLimit = 20, { inclu
         timeLimit,
         image: null,
         imageUrl: '',
-        ...(includeImages && imageQuery ? { imageQuery } : {})
+        ...(includeImages && imageQuery ? { imageQuery } : {}),
+        ...(includeImages && requiresImage ? { _requiresImage: true } : {})
       });
     } else if (type === 'short_answer') {
       const ans = String(q.correctAnswerText ?? q.correct_answer ?? q.answer ?? '').trim().slice(0, 80);
@@ -206,6 +246,9 @@ function validateAndNormalizeAiOutput(rawContent, defaultTimeLimit = 20, { inclu
             )
           ).slice(0, 6)
         : [];
+      if (shouldStripSpoilerImageQuery({ text, imageQuery, requiresImage, answerText: ans })) {
+        imageQuery = null;
+      }
       normalized.push({
         type: 'short_answer',
         text,
@@ -220,7 +263,8 @@ function validateAndNormalizeAiOutput(rawContent, defaultTimeLimit = 20, { inclu
         timeLimit,
         image: null,
         imageUrl: '',
-        ...(includeImages && imageQuery ? { imageQuery } : {})
+        ...(includeImages && imageQuery ? { imageQuery } : {}),
+        ...(includeImages && requiresImage ? { _requiresImage: true } : {})
       });
     } else if (type === 'slider') {
       let min = Number(q.min);
@@ -243,7 +287,8 @@ function validateAndNormalizeAiOutput(rawContent, defaultTimeLimit = 20, { inclu
         timeLimit,
         image: null,
         imageUrl: '',
-        ...(includeImages && imageQuery ? { imageQuery } : {})
+        ...(includeImages && imageQuery ? { imageQuery } : {}),
+        ...(includeImages && requiresImage ? { _requiresImage: true } : {})
       });
     } else if (type === 'match') {
       const pairs = Array.isArray(q.pairs)
@@ -272,7 +317,8 @@ function validateAndNormalizeAiOutput(rawContent, defaultTimeLimit = 20, { inclu
         timeLimit,
         image: null,
         imageUrl: '',
-        ...(includeImages && imageQuery ? { imageQuery } : {})
+        ...(includeImages && imageQuery ? { imageQuery } : {}),
+        ...(includeImages && requiresImage ? { _requiresImage: true } : {})
       });
     }
   });
@@ -303,7 +349,7 @@ function buildQuizPrompts({
     : [...VALID_TYPES];
   const chosenTypes = activeTypes.length > 0 ? activeTypes : ['classic'];
   const imageFieldSnippet = includeImages
-    ? ', "imageQuery": "2-4 word canonical English noun or null"'
+    ? ', "imageMode": "identify" | "context" | null, "imageQuery": "2-4 word specific English noun or null"'
     : '';
 
   const typeRules = [];
@@ -321,14 +367,12 @@ function buildQuizPrompts({
   }
 
   const imageGuidance = includeImages
-    ? `\nImage field rule (strict Visual Value Gate — applies to ANY topic):
-- Set "imageQuery" ONLY when the question directly involves a concrete, universally recognizable real-world visual subject (e.g., a physical object, landmark, animal, plant, historical figure, country/city, food, instrument, vehicle, planet, anatomy, artwork, physical device, sport) where a real photo genuinely helps or enriches the question.
-- You MUST set "imageQuery": null for:
-  1. Facts private or internal to the uploaded document (specific classmates, team members/task divisions, authors, custom project tables/codes, slide numbers, course policies).
-  2. Purely abstract, symbolic, math, grammar, code-syntax, or definition questions where no concrete photo directly matches.
-- NEVER invent generic "metaphor/vibe filler" queries (e.g., "office meeting", "people working", "students studying", "question mark", "books on desk", "computer screen"). Returning null is ALWAYS better than an unrelated filler image.
-- Use a concise 2-4 word canonical English noun matching the actual visual subject. Do NOT output image URLs, and do NOT pick images whose labels blatantly spell out the exact answer.
-- Honor any image/hint instructions from the host while still obeying the no-filler rule.`
+    ? `\nImage fields rule (Two-Mode Visual Synergy — applies to ANY topic):
+Choose one of three clean modes per question:
+1. "imageMode": "identify" — Best for classic or short_answer on recognizable real-world visual subjects (animals, landmarks, flags, organs, instruments, vehicles, hardware, food, plants, artwork, sports). The question asks players to identify or inspect the photo (e.g., "Which wild animal is pictured here?"). Set "imageQuery" to that exact pictured subject, adding a category noun when ambiguous (e.g., "Jaguar animal", "Mole mammal", "Seal animal", "Ram sheep", "Harpy eagle" — never bare "Jaguar" or "Ram").
+2. "imageMode": "context" — For self-contained fact questions where the question text ALREADY names the visual subject (e.g., "What is the primary diet of a giant panda?" -> "imageQuery": "Giant panda"). "imageQuery" MUST show the subject named in the question stem — NEVER show a photo of the hidden answer!
+3. "imageMode": null and "imageQuery": null — Mandatory for multi-item "match" questions (unless all pairs describe one single named object), private classroom/team names, math, grammar, code, or abstract concepts.
+NEVER output generic filler or chart words ("animal grid", "neighbor grid", "wildlife collage", "office meeting", "students studying", "question mark"). Do NOT output URLs. Returning null is ALWAYS better than an unrelated photo.`
     : '';
 
   const systemPrompt = `You are a trivia quiz generator for Finnival. Always reply with strictly valid raw JSON matching this schema and NO markdown or extra commentary:
@@ -342,21 +386,27 @@ ${typeRules.join('\n')}${imageGuidance}`;
   const hasTextRef = Boolean(referenceText && referenceText.trim());
   const hasAnyRef = hasTextRef || hasVisualReferences;
 
+  const difficultyKey = DIFFICULTY_RUBRICS[difficulty] ? difficulty : 'mixed';
   const promptParts = [];
   if (hasAnyRef) {
     promptParts.push(
-      `Generate ${count} accurate quiz questions grounded directly in the provided lecture document(s) and/or photo(s). Preserve the source's exact concepts, terminology, formulas, and question style/format when applicable. Carefully check visual layout, columns, cards, and headers in slides/PDFs so names, roles, and facts are never mismatched across columns.`
+      `Generate EXACTLY ${count} accurate, 100% SELF-CONTAINED quiz questions grounded in the provided lecture document(s) and/or photo(s).`,
+      `CRITICAL LIVE-GAME RULE: Players on their phones NEVER SEE the host's uploaded document, slide, or reference photo. Every question MUST make complete sense on its own without looking at the uploaded file.`,
+      `STRICTLY FORBIDDEN META-LAYOUT QUESTIONS: NEVER ask about spatial positions, grid neighbors, rows/columns, corner locations, slide/page numbers, or counts of items shown on a chart/image (e.g., NEVER write "near the bottom right", "neighbor in the grid", "how many animals in the bottom row", "on slide 4", or "in the uploaded list").`,
+      `SMART ADAPTATION BY REFERENCE TYPE:`,
+      `- If the reference is a visual chart, vocabulary poster, item/species collection, diagram, or topic list (e.g., an animal chart, flag sheet, anatomy chart): use the specific items shown as the subject curriculum and test real-world facts, traits, classifications, comparisons, quantitative estimates, and (when images are enabled) visual photo identification of those specific items.`,
+      `- If the reference is lecture slides, notes, textbook pages, or project/team docs: test the actual concepts, definitions, formulas, mechanisms, or responsibilities taught in the material, embedding full context directly in the question stem. Carefully check visual layout, columns, cards, and headers so names, roles, and facts are never mismatched across columns.`
     );
     if (topic) {
       promptParts.push(`Extra focus / instructions from host: "${topic}".`);
     }
   } else {
-    promptParts.push(`Generate ${count} fun, factually accurate trivia questions about: "${topic}".`);
+    promptParts.push(`Generate EXACTLY ${count} fun, factually accurate trivia questions about: "${topic}".`);
   }
 
   promptParts.push(
-    `If the host instructions explicitly ask for a different total count (up to ${MAX_AI_QUESTIONS}) or specific per-type breakdown, follow that explicit instruction; otherwise mix evenly across: ${chosenTypes.join(', ')}.`,
-    `Difficulty: ${difficulty || 'mixed'}.`,
+    `Your JSON "questions" array MUST contain EXACTLY ${count} distinct, valid question objects. Mix evenly across these allowed types: ${chosenTypes.join(', ')}.`,
+    `Difficulty calibration — ${DIFFICULTY_RUBRICS[difficultyKey]}`,
     `Make sure all correctAnswer indices are 0-based integers, slider targets sit strictly inside [min, max], short_answer answers are concise (1-3 words), and match pairs have 3 unique pairs each.`
   );
 
@@ -673,66 +723,98 @@ async function generateQuiz({
   let packName = null;
   let finalQuestions = [];
   let providerUsed = null;
+  let totalImagesAttached = 0;
+  const sharedUsedUrls = new Set();
 
-  // Attempt single request first (most quota-friendly: 1 API call for 1-30 questions)
-  const firstAttempt = await runSingleGeneration({ ...baseArgs, count: safeCount });
+  const enrichAndFilterBatch = async (rawQuestions) => {
+    const list = Array.isArray(rawQuestions) ? rawQuestions : [];
+    if (includeImages) {
+      const enriched = await enrichQuestionsWithImages(list, sharedUsedUrls);
+      const clean = [];
+      let keptWithImages = 0;
+      for (const q of enriched.questions) {
+        if (q._requiresImage && !q.imageUrl) {
+          continue;
+        }
+        delete q._requiresImage;
+        if (q.imageUrl) keptWithImages += 1;
+        clean.push(q);
+      }
+      return { questions: clean, imagesAttached: keptWithImages };
+    }
+    const clean = list.map((q) => {
+      if (q) {
+        delete q.imageQuery;
+        delete q._requiresImage;
+      }
+      return q;
+    });
+    return { questions: clean, imagesAttached: 0 };
+  };
+
+  // Single quota-friendly buffered call absorbs any filtered meta-layout, duplicate, or missing-identify-image items
+  const initialBuffer = includeImages ? 3 : (safeCount >= 10 ? 2 : 1);
+  const initialAsk = Math.min(MAX_AI_QUESTIONS + 3, safeCount + initialBuffer);
+
+  const firstAttempt = await runSingleGeneration({ ...baseArgs, count: initialAsk });
   if (firstAttempt) {
     packName = firstAttempt.packName;
     providerUsed = firstAttempt.providerUsed;
-    finalQuestions = mergeUniqueQuestions([], firstAttempt.questions, safeCount);
-
-    // If a large request (16-30) came back short (e.g. truncated salvage), run 1 top-up batch
-    if (safeCount > 15 && finalQuestions.length < Math.ceil(safeCount * 0.75)) {
-      const remaining = safeCount - finalQuestions.length;
-      const topUp = await runSingleGeneration({
-        ...baseArgs,
-        count: remaining,
-        excludeTexts: finalQuestions.map((q) => q.text)
-      });
-      if (topUp) {
-        finalQuestions = mergeUniqueQuestions(finalQuestions, topUp.questions, safeCount);
-        if (!packName) packName = topUp.packName;
-      }
-    }
+    const processed = await enrichAndFilterBatch(firstAttempt.questions);
+    finalQuestions = mergeUniqueQuestions([], processed.questions, safeCount);
+    totalImagesAttached = finalQuestions.filter((q) => Boolean(q.imageUrl)).length;
   } else if (safeCount > 15) {
     // Automatic 2-batch fallback for large 16-30 question requests if single shot failed
     const firstHalf = Math.ceil(safeCount / 2);
     const secondHalf = safeCount - firstHalf;
-    const batch1 = await runSingleGeneration({ ...baseArgs, count: firstHalf });
+    const batch1 = await runSingleGeneration({ ...baseArgs, count: firstHalf + (includeImages ? 2 : 0) });
     if (batch1) {
       packName = batch1.packName;
       providerUsed = `${batch1.providerUsed} (2-batch)`;
-      finalQuestions = mergeUniqueQuestions([], batch1.questions, safeCount);
+      const processed1 = await enrichAndFilterBatch(batch1.questions);
+      finalQuestions = mergeUniqueQuestions([], processed1.questions, safeCount);
       const batch2 = await runSingleGeneration({
         ...baseArgs,
-        count: secondHalf,
+        count: secondHalf + (includeImages ? 2 : 1),
         excludeTexts: finalQuestions.map((q) => q.text)
       });
       if (batch2) {
-        finalQuestions = mergeUniqueQuestions(finalQuestions, batch2.questions, safeCount);
+        const processed2 = await enrichAndFilterBatch(batch2.questions);
+        finalQuestions = mergeUniqueQuestions(finalQuestions, processed2.questions, safeCount);
       }
+      totalImagesAttached = finalQuestions.filter((q) => Boolean(q.imageUrl)).length;
     }
   }
 
+  // Exact-count top-up loop (works for ANY count 1-30) until finalQuestions.length === safeCount
+  let topUpAttempts = 0;
+  while (finalQuestions.length > 0 && finalQuestions.length < safeCount && topUpAttempts < 3) {
+    topUpAttempts += 1;
+    const needed = safeCount - finalQuestions.length;
+    const askCount = Math.min(18, needed + (includeImages ? 3 : 2));
+    const topUp = await runSingleGeneration({
+      ...baseArgs,
+      count: askCount,
+      excludeTexts: finalQuestions.map((q) => q.text)
+    });
+    if (!topUp) break;
+    if (!packName && topUp.packName) packName = topUp.packName;
+    const processedTopUp = await enrichAndFilterBatch(topUp.questions);
+    const beforeLen = finalQuestions.length;
+    finalQuestions = mergeUniqueQuestions(finalQuestions, processedTopUp.questions, safeCount);
+    totalImagesAttached = finalQuestions.filter((q) => Boolean(q.imageUrl)).length;
+    if (finalQuestions.length === beforeLen) break;
+  }
+
   if (finalQuestions.length > 0) {
-    let imagesAttached = 0;
-    if (includeImages) {
-      const enriched = await enrichQuestionsWithImages(finalQuestions);
-      finalQuestions = enriched.questions;
-      imagesAttached = enriched.imagesAttached;
-    } else {
-      finalQuestions.forEach((q) => {
-        if (q && Object.prototype.hasOwnProperty.call(q, 'imageQuery')) {
-          delete q.imageQuery;
-        }
-      });
-    }
+    finalQuestions = finalQuestions.slice(0, safeCount);
+    totalImagesAttached = finalQuestions.filter((q) => Boolean(q.imageUrl)).length;
 
     return {
       packName,
       questions: finalQuestions,
       providerUsed,
-      imagesAttached
+      imagesAttached: totalImagesAttached
     };
   }
 
@@ -754,5 +836,8 @@ module.exports = {
   getAiStatus,
   generateQuiz,
   validateAndNormalizeAiOutput,
-  parseAiJsonWithSalvage
+  parseAiJsonWithSalvage,
+  isMetaLayoutReferenceLeak,
+  shouldStripSpoilerImageQuery,
+  buildQuizPrompts
 };

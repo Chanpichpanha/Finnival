@@ -50,6 +50,8 @@ let audioCtx = null;
 let musicMasterGain = null;
 let sfxMasterGain = null;
 
+const rawMusicBytesCache = {};
+const rawSfxBytesCache = {};
 const decodedMusicCache = {};
 const loadingMusicPromises = {};
 const decodedSfxCache = {};
@@ -71,29 +73,110 @@ const EMOJI_AUDIO_THROTTLE_MS = 280;
 let lastSliderTickTime = 0;
 const SLIDER_TICK_THROTTLE_MS = 85;
 let coreSfxPreloaded = false;
+let wasHiddenSinceLastGesture = false;
+let watchdogTimerId = null;
+
+function applyMusicMuteState(immediate = false) {
+  const muted = isMusicMuted();
+  const target = muted ? 0 : 1.0;
+
+  if (audioCtx && musicMasterGain && audioCtx.state !== 'closed') {
+    const now = audioCtx.currentTime;
+    try {
+      musicMasterGain.gain.cancelScheduledValues(now);
+      if (immediate) {
+        musicMasterGain.gain.setValueAtTime(target, now);
+      } else {
+        musicMasterGain.gain.setValueAtTime(musicMasterGain.gain.value, now);
+        musicMasterGain.gain.linearRampToValueAtTime(target, now + 0.06);
+      }
+    } catch (_) {
+      try { musicMasterGain.gain.setValueAtTime(target, now); } catch (__) {}
+    }
+  }
+
+  Object.values(fallbackHtmlAudio).forEach((el) => {
+    try {
+      el.muted = muted;
+    } catch (_) {}
+  });
+}
 
 function ensureAudioContext() {
   if (typeof window === 'undefined') return null;
+  if (audioCtx && audioCtx.state === 'closed') {
+    audioCtx = null;
+    musicMasterGain = null;
+    sfxMasterGain = null;
+  }
   if (!audioCtx) {
     const AudioContextClass = window.AudioContext || window.webkitAudioContext;
     if (!AudioContextClass) return null;
     try {
       audioCtx = new AudioContextClass();
       musicMasterGain = audioCtx.createGain();
-      musicMasterGain.gain.setValueAtTime(1.0, audioCtx.currentTime);
+      musicMasterGain.gain.setValueAtTime(isMusicMuted() ? 0 : 1.0, audioCtx.currentTime);
       musicMasterGain.connect(audioCtx.destination);
 
       sfxMasterGain = audioCtx.createGain();
       sfxMasterGain.gain.setValueAtTime(1.0, audioCtx.currentTime);
       sfxMasterGain.connect(audioCtx.destination);
+
+      const boundCtx = audioCtx;
+      boundCtx.onstatechange = () => {
+        if (audioCtx !== boundCtx) return;
+        if (boundCtx.state === 'running') {
+          applyMusicMuteState(true);
+          if (getDesiredTrackName() && activeSources.length === 0) {
+            syncMusicLoops();
+          }
+        }
+      };
     } catch (_) {
       return null;
     }
   }
-  if (audioCtx.state === 'suspended') {
+  if (audioCtx.state !== 'running' && audioCtx.state !== 'closed') {
     audioCtx.resume().catch(() => {});
   }
   return audioCtx;
+}
+
+function rebuildAudioContext() {
+  clearLoopTimer();
+  musicSessionToken += 1;
+  activeTrackName = null;
+  activeSources.forEach(({ src, gain }) => {
+    try { src.onended = null; } catch (_) {}
+    try { src.stop(0); } catch (_) {}
+    try { src.disconnect(); } catch (_) {}
+    try { gain.disconnect(); } catch (_) {}
+  });
+  activeSources = [];
+  coreSfxPreloaded = false;
+
+  if (audioCtx) {
+    const oldCtx = audioCtx;
+    oldCtx.onstatechange = null;
+    try {
+      if (oldCtx.state !== 'closed') oldCtx.close().catch(() => {});
+    } catch (_) {}
+  }
+
+  audioCtx = null;
+  musicMasterGain = null;
+  sfxMasterGain = null;
+
+  Object.keys(decodedMusicCache).forEach((k) => { delete decodedMusicCache[k]; });
+  Object.keys(loadingMusicPromises).forEach((k) => { delete loadingMusicPromises[k]; });
+  Object.keys(decodedSfxCache).forEach((k) => { delete decodedSfxCache[k]; });
+  Object.keys(loadingSfxPromises).forEach((k) => { delete loadingSfxPromises[k]; });
+
+  const ctx = ensureAudioContext();
+  if (ctx) {
+    preloadCoreSfx();
+    syncMusicLoops();
+  }
 }
 
 function preloadCoreSfx() {
@@ -156,12 +239,20 @@ function loadMusicBuffer(trackName) {
   const track = MUSIC_TRACKS[trackName];
   if (!ctx || !track) return Promise.resolve(null);
 
-  const p = fetch(track.url)
-    .then((res) => {
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      return res.arrayBuffer();
-    })
-    .then((ab) => ctx.decodeAudioData(ab))
+  const rawPromise = rawMusicBytesCache[trackName]
+    ? Promise.resolve(rawMusicBytesCache[trackName])
+    : fetch(track.url)
+        .then((res) => {
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          return res.arrayBuffer();
+        })
+        .then((ab) => {
+          rawMusicBytesCache[trackName] = ab;
+          return ab;
+        });
+
+  const p = rawPromise
+    .then((ab) => ctx.decodeAudioData(ab.slice(0)))
     .then((buffer) => {
       const bounds = detectLoopBounds(buffer);
       // Hard-cut battle loop to 0:00 -> 0:11 (trimming leading MP3 padding for tight downbeat)
@@ -193,12 +284,20 @@ function loadSfxBuffer(key) {
   const ctx = ensureAudioContext();
   if (!ctx || !url) return Promise.resolve(null);
 
-  const p = fetch(url)
-    .then((res) => {
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      return res.arrayBuffer();
-    })
-    .then((ab) => ctx.decodeAudioData(ab))
+  const rawPromise = rawSfxBytesCache[key]
+    ? Promise.resolve(rawSfxBytesCache[key])
+    : fetch(url)
+        .then((res) => {
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          return res.arrayBuffer();
+        })
+        .then((ab) => {
+          rawSfxBytesCache[key] = ab;
+          return ab;
+        });
+
+  const p = rawPromise
+    .then((ab) => ctx.decodeAudioData(ab.slice(0)))
     .then((buffer) => {
       decodedSfxCache[key] = buffer;
       return buffer;
@@ -236,19 +335,30 @@ function playSfx(key, { volume = 0.55, rate = 1.0 } = {}) {
   const ctx = ensureAudioContext();
   if (!ctx) return;
 
+  const requestedAt = Date.now();
+  const fire = (buffer) => {
+    if (!buffer || Date.now() - requestedAt > 400) return;
+    if (ctx.state !== 'running' && ctx.state !== 'closed') {
+      ctx.resume()
+        .then(() => {
+          if (Date.now() - requestedAt <= 400) {
+            playDecodedBuffer(ctx, buffer, volume, rate);
+          }
+        })
+        .catch(() => {});
+      return;
+    }
+    playDecodedBuffer(ctx, buffer, volume, rate);
+  };
+
   const cached = decodedSfxCache[key];
   if (cached) {
-    playDecodedBuffer(ctx, cached, volume, rate);
+    fire(cached);
     return;
   }
 
-  const requestedAt = Date.now();
   loadSfxBuffer(key).then((buffer) => {
-    if (!buffer) return;
-    // Only play if decoded promptly so delayed sounds never echo unexpectedly
-    if (Date.now() - requestedAt <= 250) {
-      playDecodedBuffer(ctx, buffer, volume, rate);
-    }
+    if (buffer) fire(buffer);
   });
 }
 
@@ -288,6 +398,7 @@ function playFallbackHtmlMusic(trackName) {
   }
   const el = fallbackHtmlAudio[trackName];
   el.volume = track.volume;
+  el.muted = isMusicMuted();
   try {
     if ('preservesPitch' in el) el.preservesPitch = false;
     el.playbackRate = trackName === 'battle' && battleUrgent ? 1.12 : 1.0;
@@ -321,7 +432,6 @@ function stopActiveMusicNodes(fadeSec = 0.12) {
 }
 
 function getDesiredTrackName() {
-  if (isMusicMuted()) return null;
   if (battleMusicShouldPlay) return 'battle';
   if (lobbyMusicShouldPlay) return 'lobby';
   if (homeMusicShouldPlay) return 'home';
@@ -502,35 +612,139 @@ function syncMusicLoops() {
   });
 }
 
-// Unlock audio context, warm-preload core UI SFX, and start pending music on first user gesture
+// Unlock audio context, recover from tab-switch/iOS "interrupted" states, and keep pending music alive
 if (typeof window !== 'undefined') {
-  const unlockAudio = () => {
-    const ctx = ensureAudioContext();
-    preloadCoreSfx();
-    if (ctx && ctx.state === 'suspended') {
-      ctx.resume().then(() => syncMusicLoops()).catch(() => {});
+  if (typeof window.__FINNIVAL_AUDIO_CLEANUP__ === 'function') {
+    try { window.__FINNIVAL_AUDIO_CLEANUP__(); } catch (_) {}
+  }
+
+  // Every new page load starts muted until the user taps unmute
+  try {
+    localStorage.setItem('finnival_music_muted', 'true');
+  } catch (_) {}
+
+  const tryResumeNonDestructive = () => {
+    if (!audioCtx || audioCtx.state === 'closed') {
+      if (getDesiredTrackName()) syncMusicLoops();
+      return;
+    }
+    if (audioCtx.state !== 'running') {
+      audioCtx.resume()
+        .then(() => {
+          applyMusicMuteState(true);
+          syncMusicLoops();
+        })
+        .catch(() => {});
     } else {
+      applyMusicMuteState(true);
       syncMusicLoops();
     }
   };
-  window.addEventListener('click', unlockAudio, { passive: true });
-  window.addEventListener('touchstart', unlockAudio, { passive: true });
-  window.addEventListener('keydown', unlockAudio, { passive: true });
+
+  const onVisibilityChange = () => {
+    if (document.visibilityState === 'hidden') {
+      wasHiddenSinceLastGesture = true;
+    } else if (document.visibilityState === 'visible') {
+      tryResumeNonDestructive();
+    }
+  };
+
+  const fullActivationEvents = new Set(['touchend', 'pointerup', 'click', 'keydown']);
+  const unlockAudio = (event) => {
+    const ctx = ensureAudioContext();
+    preloadCoreSfx();
+    const isFullActivation = fullActivationEvents.has(event?.type);
+
+    if (ctx && ctx.state !== 'running' && ctx.state !== 'closed') {
+      ctx.resume()
+        .then(() => {
+          applyMusicMuteState(true);
+          syncMusicLoops();
+        })
+        .catch(() => {});
+    } else {
+      applyMusicMuteState(true);
+      syncMusicLoops();
+    }
+
+    // iOS WebKit zombie-context watchdog: if context stays frozen after a real tap returning from background, rebuild cleanly from cached raw bytes
+    if (ctx && isFullActivation && (wasHiddenSinceLastGesture || ctx.state !== 'running')) {
+      const refCtx = ctx;
+      const t0 = refCtx.currentTime;
+      wasHiddenSinceLastGesture = false;
+      if (watchdogTimerId !== null) clearTimeout(watchdogTimerId);
+      watchdogTimerId = setTimeout(() => {
+        watchdogTimerId = null;
+        if (audioCtx === refCtx && (refCtx.state !== 'running' || refCtx.currentTime === t0)) {
+          rebuildAudioContext();
+        }
+      }, 180);
+    }
+  };
+
+  const activationEvents = ['touchend', 'pointerup', 'click', 'keydown', 'touchstart'];
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onVisibilityChange);
+  }
+  window.addEventListener('pageshow', tryResumeNonDestructive);
+  window.addEventListener('focus', tryResumeNonDestructive);
+  activationEvents.forEach((evt) => {
+    window.addEventListener(evt, unlockAudio, { passive: true, capture: true });
+  });
+
+  window.__FINNIVAL_AUDIO_CLEANUP__ = () => {
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    }
+    window.removeEventListener('pageshow', tryResumeNonDestructive);
+    window.removeEventListener('focus', tryResumeNonDestructive);
+    activationEvents.forEach((evt) => {
+      window.removeEventListener(evt, unlockAudio, { passive: true, capture: true });
+    });
+    if (watchdogTimerId !== null) {
+      clearTimeout(watchdogTimerId);
+      watchdogTimerId = null;
+    }
+    clearLoopTimer();
+    musicSessionToken += 1;
+    activeTrackName = null;
+    activeSources.forEach(({ src, gain }) => {
+      try { src.onended = null; } catch (_) {}
+      try { src.stop(0); } catch (_) {}
+      try { src.disconnect(); } catch (_) {}
+      try { gain.disconnect(); } catch (_) {}
+    });
+    activeSources = [];
+    stopFallbackAudio();
+    if (audioCtx) {
+      const oldCtx = audioCtx;
+      oldCtx.onstatechange = null;
+      try {
+        if (oldCtx.state !== 'closed') oldCtx.close().catch(() => {});
+      } catch (_) {}
+      audioCtx = null;
+      musicMasterGain = null;
+      sfxMasterGain = null;
+    }
+  };
 }
 
 // --- Single Music-Only Mute API ---
 
 export function isMusicMuted() {
-  if (typeof window === 'undefined') return false;
-  return localStorage.getItem('finnival_music_muted') === 'true';
+  if (typeof window === 'undefined') return true;
+  return localStorage.getItem('finnival_music_muted') !== 'false';
 }
 
 export function setMusicMuted(muted) {
   if (typeof window === 'undefined') return;
   const val = Boolean(muted);
-  localStorage.setItem('finnival_music_muted', String(val));
+  try {
+    localStorage.setItem('finnival_music_muted', String(val));
+  } catch (_) {}
   window.dispatchEvent(new CustomEvent('finnival_music_change', { detail: { musicMuted: val } }));
   window.dispatchEvent(new CustomEvent('finnival_mute_change', { detail: { muted: val } }));
+  applyMusicMuteState(false);
   syncMusicLoops();
 }
 

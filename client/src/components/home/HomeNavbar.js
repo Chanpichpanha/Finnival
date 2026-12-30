@@ -32,7 +32,7 @@ function HomeNavbar({
           onClick={() => handleNav(() => onNavigate('landing'))}
           aria-label="Finnival Home"
         >
-          <img src="/logo.png" alt="" className="fn-brand-logo" />
+          <img src="/logo.png" alt="" width={42} height={42} decoding="async" className="fn-brand-logo" />
           <span className="fn-brand-word">FINNIVAL</span>
         </button>
 
@@ -60,8 +60,8 @@ function HomeNavbar({
             type="button"
             className="fn-icon-btn"
             onClick={() => {
+              playToggle();
               onToggleMute();
-              if (muted) playToggle();
             }}
             title={muted ? 'Unmute Music' : 'Mute Music'}
             aria-label={muted ? 'Unmute Music' : 'Mute Music'}
